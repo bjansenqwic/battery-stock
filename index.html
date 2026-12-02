@@ -490,6 +490,12 @@ td.dim{color:var(--muted)}
     <div class="rowbtns"><button class="btn ghost" id="crateClose" type="button">Close</button></div>
   </div>
 </div>
+<div class="modal" id="locModal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="locTitle">
+    <div class="maphead"><h2 id="locTitle">Location</h2><button type="button" class="xbtn" id="locClose" aria-label="Close">×</button></div>
+    <div id="locBody" style="display:flex;flex-direction:column;gap:12px"></div>
+  </div>
+</div>
 <div class="modal" id="mapModal" hidden>
   <div class="box mapbox" role="dialog" aria-modal="true" aria-labelledby="mapTitle">
     <div class="maphead"><h2 id="mapTitle">Location</h2><button type="button" class="xbtn" id="mapClose" aria-label="Close">×</button></div>
@@ -1024,7 +1030,7 @@ td.dim{color:var(--muted)}
     $("stIn").textContent = S.loaded? nin : "–"; $("stOut").textContent = S.loaded? bats.length-nin : "–";
     $("stToday").textContent = S.loaded? today : "–"; $("stAll").textContent = S.loaded? bats.length : "–";
     const idle = idleBats(); $("stIdle").textContent = S.loaded? idle.length : "–"; $("stIdleBtn").classList.toggle("warn", S.loaded && idle.length>0);
-    if (!$("idleModal").hidden) renderIdle(); if (!$("crateModal").hidden) renderCrates();
+    if (!$("idleModal").hidden) renderIdle(); if (!$("crateModal").hidden) renderCrates(); if (!$("locModal").hidden) renderLocSheet();
     $("cStock").textContent = S.loaded? nin : ""; $("cAll").textContent = S.loaded? bats.length : ""; $("cLog").textContent = S.loaded? moves : "";
     fillSelects();
   }
@@ -1045,7 +1051,7 @@ td.dim{color:var(--muted)}
         tr=el("tr",{}, el("td",{class:"mono",text:r.name+(r.crate?" (box "+r.crate+")":"")+(r.listed?"":" (not in the list)")}), el("td",{}, r.only ? ZONE_NAME[r.only]+" area" : r.types.size>1||r.conds.size>1 ? el("span",{class:"pill bad",text:contentsOf(r)}) : contentsOf(r)), el("td",{class:"mono",text:r.n}), el("td",{class:"mono",text:r.cap||"–"}),
           el("td",{}, free==null ? "–" : full ? el("span",{class:"pill bad",text: free<0 ? "Over by "+(-free) : "Full"}) : el("span",{class:"pill in",text:free+" free"})),
           el("td",{}, r.cap ? el("div",{class:"bar"+(full?" full":"")}, el("i",{style:"width:"+Math.min(100,Math.round(r.used/r.cap*100))+"%"})) : ""));
-        tr.addEventListener("click",()=>{ $("q").value=r.name; setTab("stock"); });
+        tr.addEventListener("click",()=>openLocSheet(r.name));
         return tr;
       }
       if (S.tab==="stock") { const d=daysSince(r.lastIn); tr=el("tr",{}, el("td",{class:"sn",text:r.sn}), el("td",{text:r.model||"–"}), el("td",{},condPill(r.condition)), el("td",{text:r.purpose||"–"}), el("td",{text:boxTxt(r.inBox)}), el("td",{text:r.location||"–"}), el("td",{class:"mono",text:r.ref||"–"}), el("td",{class:"mono nowrap",text:fmt(r.lastIn)}), el("td",{class:"mono",text:d==null?"–":d})); }
@@ -1096,7 +1102,7 @@ td.dim{color:var(--muted)}
       const b = el("button", { type:"button", class:cls, title:`${r.name}${r.crate ? " (box "+r.crate+")" : ""}: ${type}${st ? ", "+st : ""}${r.cap ? `, ${r.used} of ${r.cap}` : ""}` },
         slim ? null : el("span",{class:"nm",text:r.name}), el("span",{class:"ty",text:slim && r.used && st ? type+" · "+st : type}), st && !r.only && !slim ? el("span",{class:"st",text:st}) : null,
         r.only ? el("span",{class:"st",text:st}) : el("span",{class:"ft"}, el("span",{class:"bar"+(full?" full":"")}, el("i",{style:`width:${pct}%`})), r.cap ? `${r.used}/${r.cap}` : `${r.used}`));
-      b.addEventListener("click", () => { $("mapModal").hidden = true; $("q").value = r.name; setView("ledger"); setTab("stock"); });
+      b.addEventListener("click", () => { $("mapModal").hidden = true; openLocSheet(r.name); });
       return b;
     };
     const column = (side, key, extra=[]) => {   // a stack of boxes or a shelf, top first
@@ -1239,6 +1245,55 @@ td.dim{color:var(--muted)}
     }
     box.replaceChildren(...kids);
   }
+  // ---------- one location: its batteries, and check them all out at once (anyone who may check out) ----------
+  // The location itself stays; every battery gets its own check-out in the log.
+  function openLocSheet(nm) { S.locOpen = nm; S.locAsk = false; $("locModal").hidden = false; renderLocSheet(true); }
+  function renderLocSheet(force) {
+    const nm = S.locOpen, body = $("locBody"), act = document.activeElement;
+    if (!nm || $("locModal").hidden) return;
+    if (!force && body.contains(act) && /^(INPUT|SELECT|TEXTAREA)$/.test(act.tagName)) return;   // don't wipe a reason being chosen
+    const r = locRows().find(x => x.name === nm), inIt = [...S.bats.values()].filter(b => b.status==="in" && b.location===nm).sort((a,b) => a.sn.localeCompare(b.sn));
+    $("locTitle").textContent = nm + (r && r.crate ? " · box " + r.crate : r && r.only ? " · " + ZONE_NAME[r.only] : "");
+    const n = inIt.length, many = `batter${n===1 ? "y" : "ies"}`;
+    const kids = [el("div",{class:"hint",text:`${n} ${many} in stock here` + (r && r.cap ? ` · room used ${r.used}/${r.cap}` : "")})];
+    if (n) kids.push(el("div",{class:"tablewrap"}, el("table",{},
+      el("thead",{}, el("tr",{}, ...["S/N","Type","Battery status","Checked in"].map(h => el("th",{text:h})))),
+      el("tbody",{}, ...inIt.map(b => { const tr = el("tr",{}, el("td",{class:"sn",text:b.sn}), el("td",{text:b.model||"–"}), el("td",{}, condPill(b.condition)), el("td",{class:"mono nowrap",text:fmtDay(b.lastIn)}));
+        tr.addEventListener("click", () => { $("locModal").hidden = true; openDrawer(docId(b.sn)); }); return tr; })))));
+    const btns = el("div",{class:"rowbtns"}, el("button",{class:"btn ghost",type:"button",style:"font-size:14px;padding:9px 14px",text:"Show in stock list",onclick:() => { $("locModal").hidden = true; $("q").value = nm; setView("ledger"); setTab("stock"); }}));
+    if (n && S.canWrite!==false && !S.locAsk) btns.append(el("button",{class:"btn out",type:"button",style:"font-size:14px;padding:9px 14px",text:`Check out all ${n}`,onclick:() => { S.locAsk = true; renderLocSheet(true); }}));
+    if (n && S.locAsk) {
+      const rs = el("select",{"aria-label":"Reason for checking out"}, el("option",{value:"",text:"Choose a reason…"}), ...REASONS.out.map(x => el("option",{value:x,text:x})));
+      const note = el("input",{placeholder:"Note (optional)","aria-label":"Note"});
+      rs.addEventListener("change", () => rs.classList.remove("missing"));
+      kids.push(el("div",{class:"warnbox",role:"alertdialog","aria-label":"Check out all batteries in "+nm},
+        el("strong",{text:`Check out all ${n} ${many} in ${nm}?`}),
+        el("div",{class:"hint",text:"Each battery is checked out with this reason and gets its own line in the log. The location stays."}),
+        el("div",{class:"grid2"}, rs, note),
+        el("div",{class:"rowbtns"},
+          el("button",{class:"btn ghost",type:"button",style:"font-size:14px;padding:9px 14px",text:"Cancel",onclick:() => { S.locAsk = false; renderLocSheet(true); }}),
+          el("button",{class:"btn out",type:"button",style:"font-size:14px;padding:9px 14px",text:`Yes, check out ${n}`,onclick:async e => {
+            if (!rs.value) { rs.classList.add("missing"); toast("Choose a reason for checking out.","err"); return; }
+            e.currentTarget.disabled = true; await checkOutMany(nm, inIt, rs.value, note.value.trim()); }}))));
+    }
+    kids.push(btns);
+    body.replaceChildren(...kids);
+  }
+  async function checkOutMany(nm, list, reason, note) {
+    if (!S.db || S.canWrite===false) { toast("You have view-only access, so you can't record movements.","err"); return; }
+    let done = 0;
+    for (const b of list) {
+      const id = docId(b.sn), prev = S.bats.get(id); if (!prev || prev.status!=="in" || prev.location!==nm) continue;
+      const at = Date.now(), why = [`Checked out with all of ${nm}`, note].filter(Boolean).join(" · ");
+      const mv = { t:"out", at, loc: nm, model: prev.model||"", reason, note: why, ref: prev.ref||"", condition: prev.condition||"", inBox: prev.inBox||"", purpose: prev.purpose||"", by: S.me && S.me.id || null };
+      const hist = (Array.isArray(prev.history) ? prev.history.slice() : []).concat(mv).sort((a,b) => a.at - b.at);
+      const next = Object.assign(JSON.parse(JSON.stringify(prev)), { status:"out", location:"", lastLocation: nm, reason, note: why, lastOut: at, updatedAt: at, updatedBy: mv.by, history: hist.slice(-HISTORY_CAP) });
+      try { await S.db.collection("batteries").doc(id).set(next); done++; }
+      catch { toast(`Stopped at ${b.sn}: ${done} checked out. Try again for the rest.`,"err"); S.locAsk = false; renderLocSheet(true); return; }
+    }
+    S.locAsk = false; toast(`${done} batter${done===1?"y":"ies"} checked out from ${nm}`, "out"); renderLocSheet(true);
+  }
+
   // Check out what is still in the box (each battery gets its own check-out in the log), then remove the box's location.
   async function removeCrate(nm, inIt, reason, note) {
     if (!S.isAdmin || !S.db) return;
@@ -1337,8 +1392,9 @@ td.dim{color:var(--muted)}
   $("idleClose").addEventListener("click",()=>{ $("idleModal").hidden=true; }); $("crateClose").addEventListener("click",()=>{ $("crateModal").hidden=true; crateAsk=null; });
   for (const b of document.querySelectorAll(".views button")) b.addEventListener("click", () => setView(b.dataset.view));
   $("mapClose").addEventListener("click", () => { $("mapModal").hidden = true; });
-  for (const id of ["idleModal","crateModal","mapModal"]) $(id).addEventListener("click",e=>{ if (e.target===$(id)) { $(id).hidden=true; crateAsk=null; } });
-  document.addEventListener("keydown",e=>{ if (e.key==="Escape") { $("mapModal").hidden=true; $("idleModal").hidden=true; $("crateModal").hidden=true; crateAsk=null; } });
+  $("locClose").addEventListener("click", () => { $("locModal").hidden = true; });
+  for (const id of ["idleModal","crateModal","mapModal","locModal"]) $(id).addEventListener("click",e=>{ if (e.target===$(id)) { $(id).hidden=true; crateAsk=null; } });
+  document.addEventListener("keydown",e=>{ if (e.key==="Escape") { $("locModal").hidden=true; $("mapModal").hidden=true; $("idleModal").hidden=true; $("crateModal").hidden=true; crateAsk=null; } });
   setInterval(()=>{ if (S.loaded) renderStats(); }, 3600000);   // a battery can pass its 3 months while the page stays open
     $("sn").addEventListener("keydown",e=>{
     if (e.key==="ArrowDown" && !$("snSuggest").hidden) { e.preventDefault(); moveSuggest(1); return; }
