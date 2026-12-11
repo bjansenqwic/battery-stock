@@ -1248,7 +1248,7 @@ td.dim{color:var(--muted)}
       const rows = stacks.map(st => {
         const list = boxesIn(st), top = list[list.length-1], inTop = top ? (use.get(top.name) || []) : [];
         const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).reduce((t, x) => t + roomOf(x.model, b.name), 0);   // room taken
-            return el("span",{class:"boxchip",title:`${b.name}: ${b.crate}, ${n} of ${b.cap||"–"}`}, el("b",{class:"mono",text:b.name}), ` ${b.crate} · ${n}/${b.cap||"–"}`); }))
+            return el("button",{type:"button",class:"boxchip",style:"cursor:pointer;font:inherit;color:inherit",title:`${b.name}: ${b.crate}, ${n} of ${b.cap||"–"}. Tap to see what is in it, change the status or check it all out.`,onclick:()=>{ $("crateModal").hidden = true; openLocSheet(b.name); }}, el("b",{class:"mono",text:b.name}), ` ${b.crate} · ${n}/${b.cap||"–"}`); }))
           : el("div",{class:"hint",text:"No boxes yet."});
         const head = el("div",{class:"crow"}, el("b",{class:"mono",text:st}), el("span",{class:"hint",text:`${list.length}/${STACK_MAX} boxes`}),
           top ? el("button",{class:"btn danger",type:"button",text:"Remove top box "+top.name,onclick:() => { if (inTop.length) { crateAsk = top.name; renderCrates(true); } else removeCrate(top.name, []); }}) : null);
@@ -1412,7 +1412,7 @@ td.dim{color:var(--muted)}
           el("button",{class:"btn ghost",type:"button",text:"Save",onclick:async()=>{ const v=$("drawerCond").value; if (!v || v===(b.condition||"")) return; await setStatus([b], v, "", ""); }}))),
         el("dt",{text:"In box"}), el("dd",{text:boxTxt(b.inBox)}),
         el("dt",{text:"Reference nr"}), el("dd",{class:"mono",text:b.ref||"–"}),
-        el("dt",{text:b.status==="in"?"Location":"Last location"}), el("dd",{text:(b.status==="in"?b.location:b.lastLocation)||"–"}),
+        el("dt",{text:b.status==="in"?"Location":"Last location"}), el("dd",{}, b.status==="in" && b.location ? el("button",{type:"button",class:"btn ghost",style:"padding:3px 10px;font-size:14px",title:"See everything in "+b.location+", change the status or check it all out",onclick:()=>{ closeDrawer(); openLocSheet(b.location); }}, b.location+" ›") : ((b.status==="in"?b.location:b.lastLocation)||"–")),
         el("dt",{text:"Last check-in"}), el("dd",{class:"mono",text:fmt(b.lastIn)}),
         el("dt",{text:"Last check-out"}), el("dd",{class:"mono",text:fmt(b.lastOut)}),
         el("dt",{text:"Last charge"}), el("dd",{class:"mono",text:fmt(b.lastCharge)}),
