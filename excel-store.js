@@ -151,7 +151,7 @@
         let at = Date.parse(g("iso"));
         if (!Number.isFinite(at)) { const d = ix.date >= 0 ? row[ix.date] : ""; at = typeof d === "number" ? Math.round((d - 25569) * 86400000) + new Date().getTimezoneOffset() * 60000 : Date.parse(String(d).replace(" ", "T")); }
         if (!Number.isFinite(at)) at = i;
-        out.push({ id: g("id") || "row" + i, at, mv: mv.startsWith("O") ? "OUT" : mv.startsWith("T") ? "TYPE" : mv.startsWith("C") ? "CHARGE" : "IN", sn, model: g("model"), condition: g("condition"),
+        out.push({ id: g("id") || "row" + i, at, mv: mv.startsWith("O") ? "OUT" : mv.startsWith("T") ? "TYPE" : mv.startsWith("C") ? "CHARGE" : mv.startsWith("S") ? "STATUS" : "IN", sn, model: g("model"), condition: g("condition"),
           purpose: g("purpose"), inBox: g("inBox"), loc: g("loc"), reason: g("reason"), ref: g("ref"), note: g("note"), by: g("by"), email: g("email").toLowerCase() });
       });
       return out;
@@ -210,6 +210,8 @@
       if (r.mv === "TYPE") { if (b) { b.model = r.model; b.typeRows = (b.typeRows || []).concat(r.id); } continue; }
       // a charge: the battery stays where it is; its 3 months start again
       if (r.mv === "CHARGE") { if (b) { b.history.push({ id: r.id, t: "charge", at: r.at, loc: r.loc, note: r.note, by: r.email || r.by || null }); b.lastCharge = r.at; } continue; }
+      // a status change: the battery stays where it is, only its battery status changes
+      if (r.mv === "STATUS") { if (b) { b.history.push({ id: r.id, t: "status", at: r.at, loc: r.loc, model: r.model, condition: r.condition, purpose: r.purpose, inBox: yn(r.inBox), note: r.note, by: r.email || r.by || null }); b.condition = r.condition; b.updatedAt = r.at; } continue; }
       const e = { id: r.id, t: r.mv === "OUT" ? "out" : "in", at: r.at, loc: r.loc, model: r.model, reason: r.reason, note: r.note, ref: r.ref,
         condition: r.condition, inBox: yn(r.inBox), purpose: r.purpose, by: r.email || r.by || null };
       if (!b) { b = { sn: r.sn, model: "", firstSeen: r.at, lastIn: null, lastOut: null, location: "", lastLocation: "", history: [] }; m.set(id, b); }
@@ -222,7 +224,7 @@
     return m;
   }
   const toRow = (sn, e, mv) => ({ id: uid(), at: e.at || Date.now(), date: localText(e.at || Date.now()), iso: new Date(e.at || Date.now()).toISOString(),
-    mv: mv || (e.t === "out" ? "OUT" : e.t === "charge" ? "CHARGE" : "IN"), sn, model: e.model || "", condition: e.condition || "", purpose: e.purpose || "",
+    mv: mv || (e.t === "out" ? "OUT" : e.t === "charge" ? "CHARGE" : e.t === "status" ? "STATUS" : "IN"), sn, model: e.model || "", condition: e.condition || "", purpose: e.purpose || "",
     inBox: e.inBox === "yes" ? "Yes" : e.inBox === "no" ? "No" : "", loc: e.loc || "", reason: e.reason || "", ref: e.ref || "", note: e.note || "",
     by: me.name, email: me.email });
 
@@ -307,7 +309,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-11-27b</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-11a</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
