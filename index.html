@@ -13,7 +13,7 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261127b"></script>
+<script src="excel-store.js?v=20261211a"></script>
 </head>
 <body>
 <title>Battery Stock</title>
@@ -105,7 +105,7 @@ button.stat{font:inherit;color:inherit;text-align:left;cursor:pointer;width:100%
 button.stat:hover{border-color:var(--ink)}
 .stat.idle .k::after{content:" ›"}
 .stat.idle.warn .v{color:var(--danger)}
-.pill.charge{background:var(--accent-soft);color:var(--ink)}
+.pill.charge,.pill.status{background:var(--accent-soft);color:var(--ink)}
 #crateBody{display:flex;flex-direction:column;gap:12px}
 .stackrow{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--line)}
 .boxchips{display:flex;flex-wrap:wrap;gap:6px}
@@ -434,7 +434,7 @@ td.dim{color:var(--muted)}
           <option value="">All statuses</option><option value="in">In stock</option><option value="out">Checked out</option>
         </select>
         <select id="fType" aria-label="Movement filter" hidden>
-          <option value="">All movements</option><option value="in">Check-ins</option><option value="out">Check-outs</option><option value="charge">Charges</option>
+          <option value="">All movements</option><option value="in">Check-ins</option><option value="out">Check-outs</option><option value="charge">Charges</option><option value="status">Status changes</option>
         </select>
         <button class="btn ghost" id="exportBtn" type="button" hidden>Export CSV</button>
       </div>
@@ -527,7 +527,7 @@ td.dim{color:var(--muted)}
   const toLocalInput = d => { const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
   const el = (tag, props={}, ...kids) => { const e=document.createElement(tag); for (const [k,v] of Object.entries(props)) { if (k==="class") e.className=v; else if (k==="text") e.textContent=v; else if (k.startsWith("on")) e.addEventListener(k.slice(2),v); else e.setAttribute(k,v);} for (const c of kids.flat()) if (c!=null) e.append(c.nodeType?c:document.createTextNode(String(c))); return e; };
   const pill = st => el("span",{class:"pill "+st,text: st==="in"?"In stock":"Out"});
-  const mvPill = t => el("span",{class:"pill "+t,text: t==="in"?"Check in":t==="charge"?"Charged":"Check out"});
+  const mvPill = t => el("span",{class:"pill "+t,text: t==="in"?"Check in":t==="charge"?"Charged":t==="status"?"Status":"Check out"});
   const condPill = c => c ? el("span",{class:"pill cond"+(BAD.has(c)?" bad":""),text:c}) : "–";
   const boxTxt = v => v==="yes" ? "Yes" : v==="no" ? "No" : "–";
   const name = id => (id && S.profiles[id] && S.profiles[id].name) || (id && S.me && id===S.me.id ? (S.me.name||"You") : (id ? "Someone" : "–"));
@@ -1280,9 +1280,29 @@ td.dim{color:var(--muted)}
     }
     box.replaceChildren(...kids);
   }
+  // ---------- change the battery status of batteries in stock (one, or all in a location) ----------
+  // The battery stays where it is; the change gets its own line in the history log.
+  async function setStatus(list, cond, note, nm) {
+    if (!S.db || S.canWrite===false) { toast("You have view-only access, so you can't change batteries.","err"); return 0; }
+    let done = 0; const off = [];
+    for (const b of list) {
+      const id = docId(b.sn), prev = S.bats.get(id); if (!prev || prev.status!=="in" || (prev.condition||"")===cond) continue;
+      const at = Date.now(), why = [nm ? `Changed with all of ${nm}` : "", note].filter(Boolean).join(" · ");
+      const mv = { t:"status", at, loc: prev.location||"", model: prev.model||"", condition: cond, purpose: prev.purpose||"", inBox: prev.inBox||"", note: why, by: S.me && S.me.id || null };
+      const hist = (Array.isArray(prev.history) ? prev.history.slice() : []).concat(mv).sort((a,b) => a.at - b.at);
+      const next = Object.assign(JSON.parse(JSON.stringify(prev)), { condition: cond, updatedAt: at, updatedBy: mv.by, history: hist.slice(-HISTORY_CAP) });
+      try { await S.db.collection("batteries").doc(id).set(next); done++; } catch { toast(`Stopped at ${b.sn}: ${done} changed. Try again for the rest.`,"err"); return done; }
+      const r = shelfInfo(null).find(x => x.name===prev.location), zone = zoneFor(cond, prev.purpose);
+      if (r && (zone ? r.only!==zone && S.cfg.locations.some(l => l.only===zone) : r.only && r.only!=="any")) off.push(prev.sn);
+    }
+    const where = zoneFor(cond, list[0] && list[0].purpose);
+    toast((list.length===1 && done ? `${list[0].sn}: status changed to ${cond}` : `${done} batter${done===1?"y":"ies"} changed to ${cond}`) + (off.length ? `. ${off.length===1 ? "It" : off.length+" of them"} now belong${off.length===1?"s":""} in ${where ? "the "+ZONE_NAME[where]+" area" : "a normal spot"}: check out and in again to move.` : ""), off.length ? "err" : "");
+    return done;
+  }
+
   // ---------- one location: its batteries, and check them all out at once (anyone who may check out) ----------
   // The location itself stays; every battery gets its own check-out in the log.
-  function openLocSheet(nm) { S.locOpen = nm; S.locAsk = false; $("locModal").hidden = false; renderLocSheet(true); }
+  function openLocSheet(nm) { S.locOpen = nm; S.locAsk = false; S.locCond = false; $("locModal").hidden = false; renderLocSheet(true); }
   function renderLocSheet(force) {
     const nm = S.locOpen, body = $("locBody"), act = document.activeElement;
     if (!nm || $("locModal").hidden) return;
@@ -1296,7 +1316,22 @@ td.dim{color:var(--muted)}
       el("tbody",{}, ...inIt.map(b => { const tr = el("tr",{}, el("td",{class:"sn",text:b.sn}), el("td",{text:b.model||"–"}), el("td",{}, condPill(b.condition)), el("td",{class:"mono nowrap",text:fmtDay(b.lastIn)}));
         tr.addEventListener("click", () => { $("locModal").hidden = true; openDrawer(docId(b.sn)); }); return tr; })))));
     const btns = el("div",{class:"rowbtns"}, el("button",{class:"btn ghost",type:"button",style:"font-size:14px;padding:9px 14px",text:"Show in stock list",onclick:() => { $("locModal").hidden = true; $("q").value = nm; setView("ledger"); setTab("stock"); }}));
-    if (n && S.canWrite!==false && !S.locAsk) btns.append(el("button",{class:"btn out",type:"button",style:"font-size:14px;padding:9px 14px",text:`Check out all ${n}`,onclick:() => { S.locAsk = true; renderLocSheet(true); }}));
+    if (n && S.canWrite!==false && !S.locAsk && !S.locCond) btns.append(el("button",{class:"btn ghost",type:"button",style:"font-size:14px;padding:9px 14px",text:`Change status of all ${n}`,onclick:() => { S.locCond = true; renderLocSheet(true); }}));
+    if (n && S.canWrite!==false && !S.locAsk && !S.locCond) btns.append(el("button",{class:"btn out",type:"button",style:"font-size:14px;padding:9px 14px",text:`Check out all ${n}`,onclick:() => { S.locAsk = true; S.locCond = false; renderLocSheet(true); }}));
+    if (n && S.locCond) {
+      const cs = el("select",{"aria-label":"New battery status"}, el("option",{value:"",text:"Choose the new status…"}), ...CONDITIONS.map(x => el("option",{value:x,text:x})));
+      const note = el("input",{placeholder:"Note (optional)","aria-label":"Note"});
+      cs.addEventListener("change", () => cs.classList.remove("missing"));
+      kids.push(el("div",{class:"warnbox",style:"background:var(--sunken)",role:"group","aria-label":"Change the status of all batteries in "+nm},
+        el("strong",{text:`New battery status for all ${n} ${many} in ${nm}`}),
+        el("div",{class:"hint",text:"The batteries stay where they are. Each one gets its own line in the history log."}),
+        el("div",{class:"grid2"}, cs, note),
+        el("div",{class:"rowbtns"},
+          el("button",{class:"btn ghost",type:"button",style:"font-size:14px;padding:9px 14px",text:"Cancel",onclick:() => { S.locCond = false; renderLocSheet(true); }}),
+          el("button",{class:"btn",type:"button",style:"font-size:14px;padding:9px 14px",text:"Change status",onclick:async e => {
+            if (!cs.value) { cs.classList.add("missing"); toast("Choose the new status.","err"); return; }
+            e.currentTarget.disabled = true; await setStatus(inIt, cs.value, note.value.trim(), nm); S.locCond = false; renderLocSheet(true); }}))));
+    }
     if (n && S.locAsk) {
       const rs = el("select",{"aria-label":"Reason for checking out"}, el("option",{value:"",text:"Choose a reason…"}), ...REASONS.out.map(x => el("option",{value:x,text:x})));
       const note = el("input",{placeholder:"Note (optional)","aria-label":"Note"});
@@ -1372,7 +1407,9 @@ td.dim{color:var(--muted)}
           (()=>{ const sel=el("select",{id:"drawerType","aria-label":"Type"}); const names=[...new Set([...S.cfg.types.map(t=>t.name), b.model].filter(Boolean))]; sel.append(el("option",{value:"",text:"–"}), ...names.map(n=>el("option",{value:n,text:n}))); sel.value=b.model||""; return sel; })(),
           el("button",{class:"btn ghost",type:"button",text:"Save",onclick:async()=>{ const v=$("drawerType").value; if (!v) { toast("Choose a type.","err"); return; } if (v===(b.model||"")) return; try { const d=JSON.parse(JSON.stringify(b)); d.model=v; d.updatedAt=Date.now(); await S.db.collection("batteries").doc(S.openId).set(d); toast("Type changed to "+(v||"–")); } catch { toast("Couldn't save the type.","err"); } }}))),
         el("dt",{text:"For"}), el("dd",{text:b.purpose||"–"}),
-        el("dt",{text:"Battery status"}), el("dd",{text:b.condition||"–"}),
+        el("dt",{text:"Battery status"}), el("dd",{}, b.status!=="in" || S.canWrite===false ? (b.condition||"–") : el("div",{class:"editrow"},
+          (()=>{ const sel=el("select",{id:"drawerCond","aria-label":"Battery status"}); const opts=[...new Set([...CONDITIONS, b.condition].filter(Boolean))]; sel.append(...opts.map(n=>el("option",{value:n,text:n}))); sel.value=b.condition||""; return sel; })(),
+          el("button",{class:"btn ghost",type:"button",text:"Save",onclick:async()=>{ const v=$("drawerCond").value; if (!v || v===(b.condition||"")) return; await setStatus([b], v, "", ""); }}))),
         el("dt",{text:"In box"}), el("dd",{text:boxTxt(b.inBox)}),
         el("dt",{text:"Reference nr"}), el("dd",{class:"mono",text:b.ref||"–"}),
         el("dt",{text:b.status==="in"?"Location":"Last location"}), el("dd",{text:(b.status==="in"?b.location:b.lastLocation)||"–"}),
@@ -1384,7 +1421,7 @@ td.dim{color:var(--muted)}
       el("div",{}, el("label",{text:"History"}),
         el("ul",{class:"timeline"}, ...hist.map(m=>el("li",{},
           el("div",{class:"row1"}, mvPill(m.t), el("span",{class:"mono hint",text:fmt(m.at)})),
-          el("div",{text:(m.t==="charge" ? ["Battery charged", m.loc && "at "+m.loc] : [m.reason, m.loc && (m.t==="in"?"→ "+m.loc:"from "+m.loc), m.model]).filter(Boolean).join(" · ")}),
+          el("div",{text:(m.t==="charge" ? ["Battery charged", m.loc && "at "+m.loc] : m.t==="status" ? ["Status changed to "+(m.condition||"–"), m.loc && "at "+m.loc] : [m.reason, m.loc && (m.t==="in"?"→ "+m.loc:"from "+m.loc), m.model]).filter(Boolean).join(" · ")}),
           el("div",{class:"hint",text:[m.ref && "Ref "+m.ref, m.condition, m.purpose && "For "+m.purpose, m.inBox && "In box: "+boxTxt(m.inBox)].filter(Boolean).join(" · ")}),
           m.note ? el("div",{class:"hint",text:m.note}) : null,
           el("div",{class:"hint",text:"By "+name(m.by)}))))),
@@ -1401,7 +1438,7 @@ td.dim{color:var(--muted)}
     let lines, fname; const day = toLocalInput(new Date()).slice(0,10);
     if (S.tab==="log") {
       await refreshProfiles(allMoves().map(m=>m.by));
-      lines = [["timestamp","serial_number","movement","reference_nr","battery_status","in_box","model","location","reason","note","by","for"], ...rowsFor().map(m=>[iso(m.at),m.sn,m.t==="in"?"check-in":m.t==="charge"?"charged":"check-out",m.ref,m.condition,boxTxt(m.inBox),m.model,m.loc,m.reason,m.note,name(m.by),m.purpose])];
+      lines = [["timestamp","serial_number","movement","reference_nr","battery_status","in_box","model","location","reason","note","by","for"], ...rowsFor().map(m=>[iso(m.at),m.sn,m.t==="in"?"check-in":m.t==="charge"?"charged":m.t==="status"?"status-change":"check-out",m.ref,m.condition,boxTxt(m.inBox),m.model,m.loc,m.reason,m.note,name(m.by),m.purpose])];
       fname = `battery-history-${day}.csv`;
     } else {
       lines = [["serial_number","stock","battery_status","for","in_box","reference_nr","model","location","last_location","last_check_in","last_check_out","last_reason","note"], ...rowsFor().map(b=>[b.sn,b.status==="in"?"in stock":"checked out",b.condition,b.purpose,boxTxt(b.inBox),b.ref,b.model,b.location,b.lastLocation,iso(b.lastIn),iso(b.lastOut),b.reason,b.note])];
