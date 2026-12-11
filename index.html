@@ -565,8 +565,27 @@ td.dim{color:var(--muted)}
     const f = SN_FAMILIES.find(x => x.re.test(sn)); return f ? { types: f.types, label: f.label } : null;
   }
   // Brekr scooter batteries (B4000 …) are about three times the size of a bike battery: they take three places in a box or on a shelf
-  const typeSize = model => /^B4000/i.test(String(model||"").trim()) ? 3 : 1;
-  function occupancy() { const m=new Map(); for (const b of S.bats.values()) if (b.status==="in" && b.location) m.set(b.location,(m.get(b.location)||0)+typeSize(b.model)); return m; }
+  const isBrekr = model => /^B4000/i.test(String(model||"").trim());
+  const typeSize = model => isBrekr(model) ? 3 : 1;
+  /* A Brekr B4000 in its carton takes a whole box place: it fills the box location on its own. */
+  function roomOf(model, loc) { if (isBrekr(model)) { const L = S.cfg.locations.find(l => l.name===loc); if (L && L.crate) return Math.max(1, L.cap||1); } return typeSize(model); }
+  function occupancy() { const m=new Map(); for (const b of S.bats.values()) if (b.status==="in" && b.location) m.set(b.location,(m.get(b.location)||0)+roomOf(b.model, b.location)); return m; }
+  const stackKey = nm => { const m = String(nm).match(/^(\d-[A-Z])-\d+$/i); return m ? m[1].toUpperCase() : ""; };
+  const boxLevel = nm => { const m = String(nm).match(/^\d-[A-Z]-(\d+)$/i); return m ? +m[1] : 0; };
+  /* Brekr B4000 boxes are stacked together: nothing else may sit on top of one, and a box holds one B4000 and nothing else.
+     Returns why this battery can't go into box "name" ("" when it can). except = the battery being checked in. */
+  function stackProblem(name, model, except) {
+    const L = S.cfg.locations.find(l => l.name===name); if (!L || !L.crate) return "";
+    const k = stackKey(name), lv = boxLevel(name), br = isBrekr(model);
+    for (const b of S.bats.values()) {
+      if (b.status!=="in" || !b.location || b.sn===except || stackKey(b.location)!==k) continue;
+      const blv = boxLevel(b.location), bb = isBrekr(b.model);
+      if (b.location===name) { if (br) return `${name} already holds ${bb ? "a Brekr B4000" : "other batteries"}. A B4000 needs an empty box place.`; if (bb) return `${name} holds a Brekr B4000. Nothing else fits in that box.`; continue; }
+      if (!br && bb && blv < lv) return `${name} is stacked on a Brekr B4000 box (${b.location}). Nothing else may be stacked on top of a B4000.`;
+      if (br && !bb && blv > lv) return `${b.location}, above ${name}, holds other batteries. A B4000 can't go under them: nothing else may be stacked on top of a B4000.`;
+    }
+    return "";
+  }
   const natural = (a,b) => a.localeCompare(b, undefined, {numeric:true, sensitivity:"base"});
   // What sits on each shelf now: count, types, statuses. exceptSn leaves out the battery being scanned.
   function shelfInfo(exceptSn) {
@@ -575,7 +594,7 @@ td.dim{color:var(--muted)}
     for (const b of S.bats.values()) {
       if (b.status!=="in" || !b.location || b.sn===exceptSn) continue;
       let r=m.get(b.location); if (!r) { r={name:b.location, cap:0, only:"", used:0, n:0, types:new Set(), conds:new Set(), listed:false}; m.set(b.location,r); }
-      r.used += typeSize(b.model); r.n++; /* used = room taken, n = number of batteries */ if (b.model) r.types.add(b.model); if (b.condition) r.conds.add(b.condition);
+      r.used += roomOf(b.model, b.location); r.n++; /* used = room taken, n = number of batteries */ if (b.model) r.types.add(b.model); if (b.condition) r.conds.add(b.condition);
     }
     return [...m.values()].sort((a,b)=>natural(a.name,b.name));
   }
@@ -590,16 +609,23 @@ td.dim{color:var(--muted)}
   // marketing area. Others go to a spot holding the same type and status (fullest first, so spots fill
   // up), then to an empty spot (lowest level first), and the temporary area last.
   function suggestShelves(sn, type, cond, purpose) {
-    const open = shelfInfo(sn).filter(r => r.listed && (!r.cap || r.used + typeSize(type) <= r.cap));
+    const open = shelfInfo(sn).filter(r => r.listed && (!r.cap || r.used + roomOf(type, r.name) <= r.cap) && !stackProblem(r.name, type, sn));
     const zone = zoneFor(cond, purpose);
     if (zone && open.some(r => r.only === zone)) return open.filter(r => r.only === zone);
+    if (isBrekr(type)) {   /* Brekr B4000: an empty box, on a stack of B4000s first, then an empty stack, lowest box first */
+      const inStack = new Map(); for (const b of S.bats.values()) if (b.status==="in" && b.sn!==sn && stackKey(b.location)) { const k = stackKey(b.location), v = inStack.get(k) || { br:0, other:0 }; v[isBrekr(b.model) ? "br" : "other"]++; inStack.set(k, v); }
+      const rank = r => { const v = inStack.get(stackKey(r.name)); return !v ? 1 : v.br ? 0 : 2; };
+      const boxes = open.filter(r => r.crate && r.used===0).sort((a,b) => rank(a) - rank(b) || boxLevel(a.name) - boxLevel(b.name) || natural(a.name, b.name));
+      return [...boxes, ...open.filter(r => r.only === "any")];
+    }
     const normal = open.filter(r => !r.only && fits(r, type, cond))
       .sort((a, b) => (b.used > 0) - (a.used > 0) || b.used - a.used || levelOf(a.name).localeCompare(levelOf(b.name)) || natural(a.name, b.name));
     return [...normal, ...open.filter(r => r.only === "any")];
   }
   // Why a chosen spot is not meant for this battery ("" when it is fine).
-  function spotProblem(r, type, cond, purpose) {
+  function spotProblem(r, type, cond, purpose, sn) {
     if (!r) return "";
+    { const sp = stackProblem(r.name, type, sn); if (sp) return sp; }
     if (r.only) return r.only === "any" || r.only === zoneFor(cond, purpose) ? "" : `${r.name} is meant for ${r.only === "defect" ? "Defect" : "Marketing"} batteries.`;
     if (zoneFor(cond, purpose) && S.cfg.locations.some(l => l.only === zoneFor(cond, purpose))) return `This battery belongs in the ${ZONE_NAME[zoneFor(cond, purpose)]} area.`;
     return fits(r, type, cond) ? "" : `${r.name} now holds different types or statuses.`;
@@ -715,6 +741,14 @@ td.dim{color:var(--muted)}
   // cannot be changed here. Only the reason and a note are filled in.
   function applyLock() {
     const sn = norm($("sn").value), prev = sn ? S.bats.get(docId(sn)) : null, t = sn ? dirFor(sn) : (S.mode==="out" ? "out" : "in");
+    if (S.mode==="auto") {   /* Auto: once the app knows the direction, only the fields for checking in, or for checking out, are shown */
+      const both = !sn;
+      $("locWrap").hidden = !both && t==="out";
+      $("reasonInWrap").hidden = !both && t==="out"; $("reasonOutWrap").hidden = !both && t==="in";
+      $("reasonInLabel").textContent = both ? "Reason when checking in" : "Reason";
+      $("reasonOutLabel").textContent = both ? "Reason when checking out" : "Reason";
+      onReason();
+    }
     const lock = t==="out" && !!prev;
     for (const id of ["cond","purpose","inBox"]) $(id).closest(".field").hidden = lock;
     refreshTypeField();
@@ -780,6 +814,7 @@ td.dim{color:var(--muted)}
       if (!S.cfg.locations.length) { toast("There are no storage locations yet. Ask an admin to set them up.", "err"); return; }
       const c=document.querySelector("#shelfPick .chip"); toast(c ? "Tap a shelf to check this battery in." : "Choose a storage location.", c ? "" : "err"); $("locWrap").scrollIntoView({block:"center", behavior:"smooth"}); if (c) c.focus({preventScroll:true}); else $("loc").focus({preventScroll:true}); return;
     }
+    if (t==="in") { const sp = stackProblem($("loc").value, $("model").value || (prevB && prevB.model) || "", sn); if (sp) { toast(sp + " Choose another spot.", "err"); $("loc").classList.add("missing"); $("locWrap").scrollIntoView({block:"center", behavior:"smooth"}); return; } }
     const rsel = $(t==="in" ? "reasonIn" : "reasonOut").value;
     const reason = rsel==="Other" ? ($("reasonOther").value.trim() || "Other") : rsel;
     const at = Date.now();   // time stamp of the moment of saving; it cannot be changed
@@ -803,8 +838,8 @@ td.dim{color:var(--muted)}
     };
     const btn=$("submitBtn"); btn.disabled=true;
     try {
-      const L = t==="in" && loc ? S.cfg.locations.find(l=>l.name===loc) : null, usedNow = L ? (occupancy().get(loc)||0) + (prev && prev.status==="in" && prev.location===loc ? 0 : typeSize(model)) : 0;
-      const shelfNow = L ? shelfInfo(sn).find(r=>r.name===loc) : null, mixes = spotProblem(shelfNow, model, condition, purpose);
+      const L = t==="in" && loc ? S.cfg.locations.find(l=>l.name===loc) : null, usedNow = L ? (occupancy().get(loc)||0) + (prev && prev.status==="in" && prev.location===loc ? 0 : roomOf(model, loc)) : 0;
+      const shelfNow = L ? shelfInfo(sn).find(r=>r.name===loc) : null, mixes = spotProblem(shelfNow, model, condition, purpose, sn);
       const ref0 = S.db.collection("batteries").doc(id), before = prev ? JSON.parse(JSON.stringify(prev)) : null;
       await ref0.set(next);
 
@@ -1212,7 +1247,7 @@ td.dim{color:var(--muted)}
     for (const [, label, stacks] of BOX_STACKS) {
       const rows = stacks.map(st => {
         const list = boxesIn(st), top = list[list.length-1], inTop = top ? (use.get(top.name) || []) : [];
-        const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).reduce((t, x) => t + typeSize(x.model), 0);   // room taken
+        const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).reduce((t, x) => t + roomOf(x.model, b.name), 0);   // room taken
             return el("span",{class:"boxchip",title:`${b.name}: ${b.crate}, ${n} of ${b.cap||"–"}`}, el("b",{class:"mono",text:b.name}), ` ${b.crate} · ${n}/${b.cap||"–"}`); }))
           : el("div",{class:"hint",text:"No boxes yet."});
         const head = el("div",{class:"crow"}, el("b",{class:"mono",text:st}), el("span",{class:"hint",text:`${list.length}/${STACK_MAX} boxes`}),
