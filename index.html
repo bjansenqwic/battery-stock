@@ -13,12 +13,12 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218h"></script>
+<script src="excel-store.js?v=20261218i"></script>
 <script>
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18h";
+  const BUILD = "2026-12-18i";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -598,8 +598,10 @@ td.dim{color:var(--muted)}
   // The generation is not in it: it comes from the "Type: 10.00899.01" number on the label, linked to a type under Settings.
   // a Brekr S/N: 10 digits, the 3rd-6th look like year and month (1026070110, 3019112345)
   const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));
-  const BREKR_TYPES = { "10.00284.02": "B4000 Gen 2" };   /* Brekr type numbers we know, used when the type list has no code for them */
-  const artExact = a => { const t = S.cfg.types.find(t => norm(t.name)===a || (t.codes||[]).some(c => norm(c)===a)) || (BREKR_TYPES[a] && S.cfg.types.find(t => norm(t.name)===norm(BREKR_TYPES[a]))); return t ? norm(t.name) : ""; };
+  const BREKR_TYPES = { "10.00899.01": "B4000 Gen 1", "10.00284.02": "B4000 Gen 2" };   /* Brekr type numbers we know, used when the type list has no code for them */
+  /* any Brekr type number ending in .01, .02 or .03 is B4000 Gen 1, 2 or 3 */
+  const brekrGen = a => { const m = String(a).match(/^10\.\d{5}\.0([123])$/); return m ? "B4000 Gen " + m[1] : ""; };
+  const artExact = a => { const t = S.cfg.types.find(t => norm(t.name)===a || (t.codes||[]).some(c => norm(c)===a)) || ((BREKR_TYPES[a] || brekrGen(a)) && S.cfg.types.find(t => norm(t.name)===norm(BREKR_TYPES[a] || brekrGen(a)))); return t ? norm(t.name) : ""; };
   /* a Brekr type number read with one wrong digit (0 read as 9, …) still finds its type, when only one known number is that close */
   const nearArt = (a, codes) => { if (!/^\d{2}\.\d{5}\.\d{2}$/.test(a)) return ""; const near = [...new Set(codes)].filter(c => c.length === a.length && [...c].filter((ch, i) => ch !== a[i]).length === 1); return near.length === 1 ? near[0] : ""; };
   const artType = art => { const a = norm(art); if (!a) return ""; return artExact(a) || artExact(nearArt(a, [...Object.keys(BREKR_TYPES), ...S.cfg.types.flatMap(t => (t.codes||[]).map(norm))])); };
