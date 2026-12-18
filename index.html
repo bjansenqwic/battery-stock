@@ -13,12 +13,12 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218e"></script>
+<script src="excel-store.js?v=20261218h"></script>
 <script>
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18e";
+  const BUILD = "2026-12-18h";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -594,10 +594,15 @@ td.dim{color:var(--muted)}
     { re: /^(WDHL|XWHL)/, types: ["BA00034","BA00035","BA00040","BA00045","BA00055","BA00060","BA00065","BA00070","BA00075","BA00080"], label: "an older WDHL/XWHL battery" },
     { re: /^BDLG/, types: ["BA00041"], label: "a Trend battery" },
   ];
-  // Brekr B4000 scooter batteries: a 10-digit number starting with 10 (e.g. 1026070110) under the barcode on the box.
+  // Brekr B4000 scooter batteries: a 10-digit number (e.g. 1026070110 or 3019112345) printed with the barcode on the box.
   // The generation is not in it: it comes from the "Type: 10.00899.01" number on the label, linked to a type under Settings.
-  const isBrekrSn = c => /^10\d{8}$/.test(String(c || ""));
-  const artType = art => { const a = norm(art); if (!a) return ""; const t = S.cfg.types.find(t => norm(t.name)===a || (t.codes||[]).some(c => norm(c)===a)); return t ? norm(t.name) : ""; };
+  // a Brekr S/N: 10 digits, the 3rd-6th look like year and month (1026070110, 3019112345)
+  const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));
+  const BREKR_TYPES = { "10.00284.02": "B4000 Gen 2" };   /* Brekr type numbers we know, used when the type list has no code for them */
+  const artExact = a => { const t = S.cfg.types.find(t => norm(t.name)===a || (t.codes||[]).some(c => norm(c)===a)) || (BREKR_TYPES[a] && S.cfg.types.find(t => norm(t.name)===norm(BREKR_TYPES[a]))); return t ? norm(t.name) : ""; };
+  /* a Brekr type number read with one wrong digit (0 read as 9, …) still finds its type, when only one known number is that close */
+  const nearArt = (a, codes) => { if (!/^\d{2}\.\d{5}\.\d{2}$/.test(a)) return ""; const near = [...new Set(codes)].filter(c => c.length === a.length && [...c].filter((ch, i) => ch !== a[i]).length === 1); return near.length === 1 ? near[0] : ""; };
+  const artType = art => { const a = norm(art); if (!a) return ""; return artExact(a) || artExact(nearArt(a, [...Object.keys(BREKR_TYPES), ...S.cfg.types.flatMap(t => (t.codes||[]).map(norm))])); };
   function snRule(sn) {
     if (isBrekrSn(sn)) return { types: S.cfg.types.map(t => t.name).filter(n => /^B4000/i.test(n)), label: "a Brekr B4000 battery", brekr: true };
     const m = sn.match(/^BA(\d+)/);
@@ -606,9 +611,12 @@ td.dim{color:var(--muted)}
   }
   // Brekr scooter batteries (B4000 …) are about three times the size of a bike battery: they take three places in a box or on a shelf
   const isBrekr = model => /^B4000/i.test(String(model||"").trim());
-  const typeSize = model => isBrekr(model) ? 3 : 1;
+  const typeSize = model => 1;
+  // Some types fit fewer in a box than its size says: BA00060 at most 8, Trend-power BA00120/121/122 at most 7.
+  const TYPE_BOX_MAX = { BA00060: 8, BA00120: 7, BA00121: 7, BA00122: 7 };
+  const capFor = (r, type) => { const mx = r && r.crate && TYPE_BOX_MAX[norm(type)]; return mx ? Math.min(r.cap || mx, mx) : (r ? r.cap : 0); };   /* every battery counts as 1; a Brekr B4000 in a box fills that box (roomOf) */
   /* A Brekr B4000 in its carton takes a whole box place: it fills the box location on its own. */
-  function roomOf(model, loc) { if (isBrekr(model)) { const L = S.cfg.locations.find(l => l.name===loc); if (L && L.crate) return Math.max(1, L.cap||1); } return typeSize(model); }
+  function roomOf(model, loc) { if (isBrekr(model)) { const L = S.cfg.locations.find(l => l.name===loc); if (L && L.crate) return Math.max(1, L.cap||1); if (L && L.only==="brekr") return 1; } return typeSize(model); }   /* the Brekr corner counts batteries, one each */
   function occupancy() { const m=new Map(); for (const b of S.bats.values()) if (b.status==="in" && b.location) m.set(b.location,(m.get(b.location)||0)+roomOf(b.model, b.location)); return m; }
   const stackKey = nm => { const m = String(nm).match(/^(\d-[A-Z])-\d+$/i); return m ? m[1].toUpperCase() : ""; };
   const boxLevel = nm => { const m = String(nm).match(/^\d-[A-Z]-(\d+)$/i); return m ? +m[1] : 0; };
@@ -636,6 +644,7 @@ td.dim{color:var(--muted)}
       let r=m.get(b.location); if (!r) { r={name:b.location, cap:0, only:"", used:0, n:0, types:new Set(), conds:new Set(), listed:false}; m.set(b.location,r); }
       r.used += roomOf(b.model, b.location); r.n++; /* used = room taken, n = number of batteries */ if (b.model) r.types.add(b.model); if (b.condition) r.conds.add(b.condition);
     }
+    for (const r of m.values()) if (r.crate && r.types.size===1) r.cap = capFor(r, [...r.types][0]);   /* a box with BA00060 or Trend-power holds fewer */
     return [...m.values()].sort((a,b)=>natural(a.name,b.name));
   }
   function locRows() { return shelfInfo(null); }
@@ -649,7 +658,7 @@ td.dim{color:var(--muted)}
   // marketing area. Others go to a spot holding the same type and status (fullest first, so spots fill
   // up), then to an empty spot (lowest level first), and the temporary area last.
   function suggestShelves(sn, type, cond, purpose) {
-    const open = shelfInfo(sn).filter(r => r.listed && (!r.cap || r.used + roomOf(type, r.name) <= r.cap) && !stackProblem(r.name, type, sn));
+    const open = shelfInfo(sn).filter(r => r.listed && (!capFor(r, type) || r.used + roomOf(type, r.name) <= capFor(r, type)) && !stackProblem(r.name, type, sn));
     const zone = zoneFor(cond, purpose);
     if (zone && open.some(r => r.only === zone)) return open.filter(r => r.only === zone);
     if (isBrekr(type)) {   /* Brekr B4000: an empty box, on a stack of B4000s first, then an empty stack, lowest box first */
@@ -676,7 +685,7 @@ td.dim{color:var(--muted)}
     const names=S.cfg.types.map(t=>t.name);
     const pick = S.typeChoices && S.typeChoices.length ? S.typeChoices : names;
     fillSelect($("model"), [["", names.length ? "Choose type…" : "No types yet (add under Settings)"], ...pick.map(n=>[n,n])]);
-    fillSelect($("loc"), [["", S.cfg.locations.length ? "Choose a shelf…" : "No location"], ...locRows().map(l=>[l.name, l.name+(l.only ? " · "+ZONE_NAME[l.only] : "")+(l.cap ? ` (${l.used}/${l.cap})`+(l.used>=l.cap?" full":"") : ` (${l.used})`)+(l.used && !l.only?" · "+contentsOf(l):"")])]);
+    fillSelect($("loc"), [["", S.cfg.locations.length ? "Choose a shelf…" : "No location"], ...locRows().map(l=>[l.name, l.name+(l.only ? " · "+ZONE_NAME[l.only] : "")+(l.cap ? ` (${l.n}/${l.cap})`+(l.used>=l.cap?" full":"") : ` (${l.n})`)+(l.used && !l.only?" · "+contentsOf(l):"")])]);
   }
   // The type is set by the app: from the battery's record, the serial number or the label.
   // Only when none of those tells the type is the (hidden) type field shown, limited to the possible types.
@@ -784,7 +793,7 @@ td.dim{color:var(--muted)}
     if (!list.length) { box.append(el("div",{class:"hint",text:"No spot has room for this type and status. Choose one from the list below, or ask an admin to add spots."})); return; }
     box.append(el("div",{class:"chips"}, ...list.slice(0,8).map((r,i)=>el("button",{type:"button",class:"chip"+(i===0?" best":"")+(r.only?" zone":""),title:"Check in at "+r.name,
       onclick:()=>{ $("loc").value=r.name; $("scanForm").requestSubmit(); }},
-      r.name, el("small",{text:(i===0?"Best · ":"")+(r.only ? ZONE_NAME[r.only]+" · "+r.used+(r.cap?"/"+r.cap:"") : (r.cap?`${r.used}/${r.cap}`:`${r.used}`)+(r.used?"":" · empty"))})))),
+      r.name, el("small",{text:(i===0?"Best · ":"")+(r.only ? ZONE_NAME[r.only]+" · "+r.n+(r.cap?"/"+r.cap:"") : (r.cap?`${r.n}/${r.cap}`+(r.used>=r.cap?" full":""):`${r.n}`)+(r.used?"":" · empty"))})))),
       el("div",{class:"hint",text:"Tap a spot to check the battery in there."+(list.length>8?` ${list.length-8} more in the list below.`:"")}));
   }
   // Checking out a known battery: its type, status, purpose and in-box come from its record and
@@ -888,7 +897,7 @@ td.dim{color:var(--muted)}
     };
     const btn=$("submitBtn"); btn.disabled=true;
     try {
-      const L = t==="in" && loc ? S.cfg.locations.find(l=>l.name===loc) : null, usedNow = L ? (occupancy().get(loc)||0) + (prev && prev.status==="in" && prev.location===loc ? 0 : roomOf(model, loc)) : 0;
+      const L0 = t==="in" && loc ? S.cfg.locations.find(l=>l.name===loc) : null, L = L0 ? Object.assign({}, L0, { cap: capFor(L0, model) }) : null, usedNow = L ? (occupancy().get(loc)||0) + (prev && prev.status==="in" && prev.location===loc ? 0 : roomOf(model, loc)) : 0;
       const shelfNow = L ? shelfInfo(sn).find(r=>r.name===loc) : null, mixes = spotProblem(shelfNow, model, condition, purpose, sn);
       const ref0 = S.db.collection("batteries").doc(id), before = prev ? JSON.parse(JSON.stringify(prev)) : null;
       await ref0.set(next);
@@ -948,6 +957,13 @@ td.dim{color:var(--muted)}
   }
   // Reads one barcode or QR code from a photo. Phone photos are large and the label is often small,
   // so it tries the whole picture and then zoomed-in parts, at a few sizes, with two contrast methods.
+  // The zxing-cpp barcode reader (WebAssembly, from the jsDelivr CDN): much stronger than the JavaScript ZXing on
+  // dense, small or slightly bent codes (like the Nowos stickers). Loaded once; when it can't load, the other readers are used.
+  let zxwP = null;
+  const loadZXW = () => zxwP || (zxwP = new Promise((res, rej) => { if (window.ZXingWASM) return res(window.ZXingWASM);
+    const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js";
+    s.onload = () => window.ZXingWASM ? res(window.ZXingWASM) : rej(new Error("zxw")); s.onerror = rej; document.head.append(s); setTimeout(() => rej(new Error("zxw timeout")), 8000); }).catch(e => { zxwP = null; throw e; }));
+  const ZXW_FORMATS = ["Code128", "Code39", "Code93", "Codabar", "ITF", "EAN-13", "EAN-8", "UPC-A", "UPC-E", "QRCode", "DataMatrix", "PDF417", "Aztec"];
   async function decodeImage(file, onStep, isSerial = () => true, budgetMs = 15000) {
     const deadline = Date.now() + budgetMs;
     const skipped = [];
@@ -956,6 +972,10 @@ td.dim{color:var(--muted)}
     if ("BarcodeDetector" in window) {
       try { const r = (await new window.BarcodeDetector().detect(pic) || []).map(x => x.rawValue).filter(v => v && v.trim()); const hit = r.find(isSerial); if (hit) return { text: hit, skipped: r.filter(v => v !== hit) }; skipped.push(...r); } catch {}
     }
+    try {   /* the zxing-cpp reader next */
+      const Z = await loadZXW(), r = (await Z.readBarcodes(file, { tryHarder: true, formats: ZXW_FORMATS, maxNumberOfSymbols: 8 }) || []).map(x => x.text).filter(v => v && v.trim());
+      const hit = r.find(isSerial); if (hit) return { text: hit, skipped: r.filter(v => v !== hit) }; for (const v of r) if (!skipped.includes(v)) skipped.push(v);
+    } catch {}
     const Z = await loadZXing();
     const F = ["CODE_128","CODE_39","CODE_93","EAN_13","EAN_8","UPC_A","UPC_E","ITF","CODABAR","QR_CODE","DATA_MATRIX","PDF_417","AZTEC"].map(f => Z.BarcodeFormat[f]).filter(v => v !== undefined);
     const hints = new Map(); hints.set(Z.DecodeHintType.TRY_HARDER, true); hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, F);
@@ -1022,8 +1042,9 @@ td.dim{color:var(--muted)}
   // S/N clean-up for what is read from a label: BA130 serial numbers always go on with a D (often read as 0 or O),
   // and a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
-  const snLike = c => isBrekrSn(c) || (c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c));   // an S/N has letters and digits; a Brekr S/N is 10 digits starting with 10
-  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
+  const isNowos = c => /^10000\d{7}$/.test(String(c || ""));   /* a Nowos barcode (12 digits, 10000…): used as the ID when the battery's own S/N can't be read any more */
+  const snLike = c => isBrekrSn(c) || isNowos(c) || (c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c));   // an S/N has letters and digits; a Brekr S/N is 10 digits
+  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && !isNowos(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   async function readLabelText(file) {
     if (!S.sample) return window.bsOCR ? window.bsOCR(file).then(o => o && Object.assign(o, { sn: fixSn(o.sn) })) : null;   // outside Claude: the built-in text reader
     const lim = await S.sample.limits().catch(() => null);
@@ -1054,7 +1075,9 @@ td.dim{color:var(--muted)}
       const aiP = readLabelText(f).then(v => (ai = v), () => { aiFailed = true; return null; });
       const barP = decodeImage(f, k => { if (!settled && k % 6 === 0) $("camHint").textContent = "Reading the label and the barcode… looking closer"; }, t => { const c = cleanCode(t); return !!c && !types.has(c) && snLike(c); }, S.sample ? 9000 : 8000).catch(e => ({ text: "", skipped: [], err: e }));
       // letters and digits first: the printed S/N wins; the barcode is the backup
-      await Promise.race([aiP, new Promise(res => setTimeout(res, 25000))]);
+      // …but a barcode that is surely one of our S/N kinds (BA…, WDHL…, Brekr, Nowos) doesn't wait for the text reader
+      const sureBar = c => isNowos(c) || isBrekrSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
+      await Promise.race([aiP, new Promise(res => setTimeout(res, 25000)), barP.then(r => r && r.text && sureBar(fixSn(cleanCode(r.text))) ? r : new Promise(() => {}))]);
       const r = ai && ai.sn ? await Promise.race([barP, new Promise(res => setTimeout(() => res({ text: "", skipped: [] }), 2500))]) : await barP;
       let typeCode = r.skipped.map(cleanCode).find(c => types.has(c)) || "";
       const bar = r.text ? fixSn(cleanCode(r.text)) : "";
@@ -1072,6 +1095,12 @@ td.dim{color:var(--muted)}
         $("sn").value = text; hideSuggest();
         if (!typeCode) autofillType(); else { S.typeChoices = null; S.typeNote = ""; S.typeSource = "label"; }
         updateSnStatus();
+        if (source === "barcode" && !ai && !typeCode) aiP.then(v => {   /* the text reader may still find the type (e.g. "Type: 10.00284.02" on a Brekr box) */
+          if (!v || !v.art || norm($("sn").value) !== text || $("model").value) return;
+          const at = artType(v.art); if (!at) return;
+          S.typeChoices = null; fillSelects(); if (!setType(at)) return; S.typeNote = ""; S.typeSource = "label"; updateSnStatus();
+          $("camHint").textContent += ` Type ${$("model").value} read from the label.`;
+        });
         if (source === "barcode") {
           $("camHint").textContent = `Barcode read: ${text}${typeCode ? `, type ${typeShown}` : ""}.${note}`;
           if (S.mode!=="auto" || instant()) $("scanForm").requestSubmit(); else $("submitBtn").focus();
@@ -1184,11 +1213,11 @@ td.dim{color:var(--muted)}
       const cls = ["spot", slim ? "slim" : "", extra, r.only ? "zone z-"+r.only : r.used ? "" : "empty", !r.only && full ? "full" : "", mixed ? "mixed" : "",
         recSet.has(r.name) ? (r.name===best ? "best" : "rec") : "", r.name===here ? (focus ? "here focus" : "here") : ""].filter(Boolean).join(" ");
       const type = r.only ? ZONE_NAME[r.only] : !r.used ? "empty" : r.types.size > 1 ? "mixed types" : ([...r.types][0] || "no type");
-      const st = r.only ? (r.used ? `${r.used} batter${r.used===1?"y":"ies"}` : "empty") : r.used ? (r.conds.size > 1 ? "mixed status" : [...r.conds][0] || "") : "";
+      const st = r.only ? (r.n ? `${r.n} batter${r.n===1?"y":"ies"}` : "empty") : r.used ? (r.conds.size > 1 ? "mixed status" : [...r.conds][0] || "") : "";
       const pct = r.cap ? Math.min(100, Math.round(r.used / r.cap * 100)) : 0;
-      const b = el("button", { type:"button", class:cls, title:`${r.name}${r.crate ? " (box "+r.crate+")" : ""}: ${type}${st ? ", "+st : ""}${r.cap ? `, ${r.used} of ${r.cap}` : ""}` },
+      const b = el("button", { type:"button", class:cls, title:`${r.name}${r.crate ? " (box "+r.crate+")" : ""}: ${type}${st ? ", "+st : ""}${r.cap ? `, ${r.n} of ${r.cap}` + (r.used >= r.cap ? ", full" : "") : ""}` },
         slim ? null : el("span",{class:"nm",text:r.name}), el("span",{class:"ty",text:slim && r.used && st ? type+" · "+st : type}), st && !r.only && !slim ? el("span",{class:"st",text:st}) : null,
-        r.only ? el("span",{class:"st",text:st}) : el("span",{class:"ft"}, el("span",{class:"bar"+(full?" full":"")}, el("i",{style:`width:${pct}%`})), r.cap ? `${r.used}/${r.cap}` : `${r.used}`));
+        r.only ? el("span",{class:"st",text:st}) : el("span",{class:"ft"}, el("span",{class:"bar"+(full?" full":"")}, el("i",{style:`width:${pct}%`})), r.cap ? `${r.n}/${r.cap}` : `${r.n}`));
       b.addEventListener("click", () => { $("mapModal").hidden = true; openLocSheet(r.name); });
       return b;
     };
@@ -1302,7 +1331,7 @@ td.dim{color:var(--muted)}
     for (const [, label, stacks] of BOX_STACKS) {
       const rows = stacks.map(st => {
         const list = boxesIn(st), top = list[list.length-1], inTop = top ? (use.get(top.name) || []) : [];
-        const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).reduce((t, x) => t + roomOf(x.model, b.name), 0);   // room taken
+        const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).length;   // batteries in it
             return el("button",{type:"button",class:"boxchip",style:"cursor:pointer;font:inherit;color:inherit",title:`${b.name}: ${b.crate}, ${n} of ${b.cap||"–"}. Tap to see what is in it, change the status or check it all out.`,onclick:()=>{ $("crateModal").hidden = true; openLocSheet(b.name); }}, el("b",{class:"mono",text:b.name}), ` ${b.crate} · ${n}/${b.cap||"–"}`); }))
           : el("div",{class:"hint",text:"No boxes yet."});
         const head = el("div",{class:"crow"}, el("b",{class:"mono",text:st}), el("span",{class:"hint",text:`${list.length}/${stackMax(st)} boxes`}),
@@ -1447,7 +1476,7 @@ td.dim{color:var(--muted)}
     const r = locRows().find(x => x.name === nm), inIt = [...S.bats.values()].filter(b => b.status==="in" && b.location===nm).sort((a,b) => a.sn.localeCompare(b.sn));
     $("locTitle").textContent = nm + (r && r.crate ? " · box " + r.crate : r && r.only ? " · " + ZONE_NAME[r.only] : "");
     const n = inIt.length, many = `batter${n===1 ? "y" : "ies"}`;
-    const kids = [el("div",{class:"hint",text:`${n} ${many} in stock here` + (r && r.cap ? ` · room used ${r.used}/${r.cap}` : "")})];
+    const kids = [el("div",{class:"hint",text:`${n} ${many} in stock here` + (r && r.cap ? ` · max ${r.cap}` + (r.used >= r.cap ? " · full" : "") : "")})];
     if (n) kids.push(el("div",{class:"tablewrap"}, el("table",{},
       el("thead",{}, el("tr",{}, ...["S/N","Type","Battery status","Checked in"].map(h => el("th",{text:h})))),
       el("tbody",{}, ...inIt.map(b => { const tr = el("tr",{}, el("td",{class:"sn",text:b.sn}), el("td",{text:b.model||"–"}), el("td",{}, condPill(b.condition)), el("td",{class:"mono nowrap",text:fmtDay(b.lastIn)}));
