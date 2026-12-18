@@ -13,12 +13,12 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218i"></script>
+<script src="excel-store.js?v=20261218l"></script>
 <script>
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18k";
+  const BUILD = "2026-12-18l";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -599,6 +599,9 @@ td.dim{color:var(--muted)}
   // The generation is not in it: it comes from the "Type: 10.00899.01" number on the label, linked to a type under Settings.
   // a Brekr S/N: 10 digits, the 3rd-6th look like year and month (1026070110, 3019112345)
   const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));
+  /* a Bosch battery S/N: 63804-0087-09-797-41-IX30 (the second line on the label, also inside its DataMatrix code) */
+  const boschSn = c => { const m = String(c || "").toUpperCase().match(/(\d{5})\s*-\s*(\d{4})\s*-\s*(\d{2})\s*-\s*(\d{3})\s*-\s*(\d{2})\s*-\s*([A-Z0-9]{4})/); return m ? m.slice(1).join("-") : ""; };
+  const isBoschSn = c => /^\d{5}-\d{4}-\d{2}-\d{3}-\d{2}-[A-Z0-9]{4}$/.test(String(c || ""));
   const BREKR_TYPES = { "10.00899.01": "B4000 Gen 1", "10.00284.02": "B4000 Gen 2" };   /* Brekr type numbers we know, used when the type list has no code for them */
   /* any Brekr type number ending in .01, .02 or .03 is B4000 Gen 1, 2 or 3 */
   const brekrGen = a => { const m = String(a).match(/^10\.\d{5}\.0([123])$/); return m ? "B4000 Gen " + m[1] : ""; };
@@ -607,6 +610,7 @@ td.dim{color:var(--muted)}
   const nearArt = (a, codes) => { if (!/^\d{2}\.\d{5}\.\d{2}$/.test(a)) return ""; const near = [...new Set(codes)].filter(c => c.length === a.length && [...c].filter((ch, i) => ch !== a[i]).length === 1); return near.length === 1 ? near[0] : ""; };
   const artType = art => { const a = norm(art); if (!a) return ""; return artExact(a) || artExact(nearArt(a, [...Object.keys(BREKR_TYPES), ...S.cfg.types.flatMap(t => (t.codes||[]).map(norm))])); };
   function snRule(sn) {
+    if (isBoschSn(sn)) return { types: ["BA00200","BA00205"], label: "a Bosch battery" };
     if (isBrekrSn(sn)) return { types: S.cfg.types.map(t => t.name).filter(n => /^B4000/i.test(n)), label: "a Brekr B4000 battery", brekr: true };
     const m = sn.match(/^BA(\d+)/);
     if (m) { const d = m[1].length >= 3 ? m[1].slice(0,3) : m[1].padStart(3,"0"); return { types: ["BA00"+d] }; }
@@ -1035,6 +1039,7 @@ td.dim{color:var(--muted)}
   }
   // Keeps only the useful part of what the code holds: one line, no "S/N:" style prefix.
   function cleanCode(text) {
+    if (boschSn(text)) return boschSn(text);   /* a Bosch DataMatrix holds more than the S/N */
     let t = String(text||"").replace(/[\u0000-\u001f]+/g, "\n").split("\n").map(x=>x.trim()).filter(Boolean);
     const line = t.find(x => /^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]/i.test(x)) || t[0] || "";
     return norm(line.replace(/^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]\s*/i, ""));
@@ -1058,7 +1063,7 @@ td.dim{color:var(--muted)}
   // and a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
   const isNowos = c => /^10000\d{7}$/.test(String(c || ""));   /* a Nowos barcode (12 digits, 10000…): used as the ID when the battery's own S/N can't be read any more */
-  const snLike = c => isBrekrSn(c) || isNowos(c) || (c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c));   // an S/N has letters and digits; a Brekr S/N is 10 digits
+  const snLike = c => isBrekrSn(c) || isNowos(c) || isBoschSn(c) || (c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c));   // an S/N has letters and digits; a Brekr S/N is 10 digits
   const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && !isNowos(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   async function readLabelText(file) {
     if (!S.sample) return window.bsOCR ? window.bsOCR(file).then(o => o && Object.assign(o, { sn: fixSn(o.sn) })) : null;   // outside Claude: the built-in text reader
@@ -1091,7 +1096,7 @@ td.dim{color:var(--muted)}
       const barP = decodeImage(f, k => { if (!settled && k % 6 === 0) $("camHint").textContent = "Reading the label and the barcode… looking closer"; }, t => { const c = cleanCode(t); return !!c && !types.has(c) && snLike(c); }, S.sample ? 9000 : 8000).catch(e => ({ text: "", skipped: [], err: e }));
       // letters and digits first: the printed S/N wins; the barcode is the backup
       // …but a barcode that is surely one of our S/N kinds (BA…, WDHL…, Brekr, Nowos) doesn't wait for the text reader
-      const sureBar = c => isNowos(c) || isBrekrSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
+      const sureBar = c => isNowos(c) || isBrekrSn(c) || isBoschSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
       await Promise.race([aiP, new Promise(res => setTimeout(res, 25000)), barP.then(r => r && r.text && sureBar(fixSn(cleanCode(r.text))) ? r : new Promise(() => {}))]);
       const r = ai && ai.sn ? await Promise.race([barP, new Promise(res => setTimeout(() => res({ text: "", skipped: [] }), 2500))]) : await barP;
       let typeCode = r.skipped.map(cleanCode).find(c => types.has(c)) || "";
