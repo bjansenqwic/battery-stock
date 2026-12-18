@@ -13,12 +13,12 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218b"></script>
+<script src="excel-store.js?v=20261218d"></script>
 <script>
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18c";
+  const BUILD = "2026-12-18d";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -1253,11 +1253,11 @@ td.dim{color:var(--muted)}
   }
 
   // ---------- boxes on side 1 and side 2 ----------
-  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A and 2-B on side 2), box 1 at the bottom, at most 8 high; stacks
+  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A … 2-C on side 2), box 1 at the bottom, at most 8 high; stacks
   // are lettered from the entrance inward. Each box is one storage location named after its sticker (1-A-3 = side 1,
   // stack A, third box from the bottom) and its maximum comes from its size. The admin puts a box on top of a stack or
   // takes the top box off; taking off a box that still holds batteries asks first and then checks them out. The log stays.
-  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B"]]], STACK_MAX = 8;
+  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B","2-C"]]], STACK_MAX = 8;
   const boxNo = nm => { const m = String(nm).match(/^\d-[A-Z]-(\d+)$/i); return m ? +m[1] : 0; };
   const boxesIn = st => S.cfg.locations.filter(l => l.crate && l.name.toUpperCase().startsWith(st+"-")).sort((a,b) => boxNo(a.name) - boxNo(b.name));
   let crateAsk = null;   // the box waiting for confirmation
