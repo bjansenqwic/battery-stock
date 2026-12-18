@@ -311,7 +311,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18b</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18d</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
@@ -427,6 +427,25 @@
     }
     return best;
   }
+  // A black-and-white copy for the text reader: each pixel is compared with its neighbourhood (so shadows and glare
+  // don't matter), and long upright dark lines (barcode bars, box edges) are wiped, so only letters and digits are left.
+  function cleanFrame(src) {
+    const W = src.width, H = src.height, d = src.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H), px = d.data;
+    const L = new Uint8Array(W * H); for (let i = 0, j = 0; i < L.length; i++, j += 4) L[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
+    const S = new Uint32Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += L[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
+    const r = Math.max(15, Math.round(Math.min(W, H) / 36)), out = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) { const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+      for (let x = 0; x < W; x++) { const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1), n = (y1 - y0) * (x1 - x0);
+        const sum = S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0];
+        out[y * W + x] = L[y * W + x] * n < sum - 15 * n ? 0 : 255; } }
+    const lim = Math.round(H * 0.12);
+    for (let x = 0; x < W; x++) { let st = -1;
+      for (let y = 0; y <= H; y++) { const dark = y < H && out[y * W + x] === 0;
+        if (dark && st < 0) st = y; else if (!dark && st >= 0) { if (y - st > lim) for (let k = st; k < y; k++) out[k * W + x] = 255; st = -1; } } }
+    for (let i = 0, j = 0; i < out.length; i++, j += 4) { px[j] = px[j + 1] = px[j + 2] = out[i]; px[j + 3] = 255; }
+    const c = document.createElement("canvas"); c.width = W; c.height = H; c.getContext("2d").putImageData(d, 0, 0); return c;
+  }
   window.bsOCR = async file => {   // { sn, art, unsure } from a photo of the label
     const w = await getOCR(); let guess = null, art = "";
     for (const turn of [0, 1, -1]) {   // as taken, then turned a quarter either way for upright labels
@@ -437,31 +456,42 @@
       if (/^\d{2}\.\d{5}\.\d{2}$/.test(art)) break;   // a Brekr label, upright: read it larger below instead of turned
     }
     { /* not sure yet: read the photo once more at a larger size, which helps with small printed numbers (like the Brekr S/N) */
-      const p = await readText(w, await toCanvas(file, 2600, 0));
+      const big = await toCanvas(file, 2600, 0), p = await readText(w, big);
       art = art || p.art;
       if (p.sn && p.how !== "guess") return { sn: p.sn, art: p.art || art, unsure: p.conf < 55 };
       if (p.sn && !guess) guess = p;
+      const q = await readText(w, cleanFrame(await toCanvas(file, 1800, 0)), ["6"]);   /* and the black-and-white copy without barcode bars */
+      art = art || q.art;
+      if (q.sn && q.how !== "guess") return { sn: q.sn, art: q.art || art, unsure: q.conf < 55 };
     }
     return guess ? { sn: guess.sn, art: guess.art || art, unsure: true } : { sn: "", art, unsure: false };
   };
   if (navigator.mediaDevices) setTimeout(() => getOCR().catch(() => {}), 5000);   // get the text reader ready before the first scan
 
   // ---------- live camera scanner ----------
-  // Outside Claude the browser may use the camera, so Scan opens a live picture that reads the code by itself.
-  // Fast path: the phone's own barcode reader (BarcodeDetector, built into Chrome on Android). Otherwise ZXing reads
-  // the middle of the picture, scaled down; every third try is a thorough read that also finds upright codes.
+  // Scan opens a live picture that reads the label by itself, two readers side by side:
+  //  - the barcode: the phone's own reader (BarcodeDetector, Chrome on Android) or else ZXing, many times a second;
+  //  - the printed letters and digits (OCR), on a sharpened grey copy of the frame.
+  // A code is taken as soon as it is sure: a barcode that looks like one of our S/Ns and is read twice, a number that
+  // is already in the system, or the same S/N read twice by the text reader. Shipping (AWB) barcodes are skipped.
+  // The camera asks for full-HD, keeps focusing, and can zoom (2x by default where the phone allows) so a small label
+  // stays sharp from a normal distance. Tap the picture to focus again. A beep and a buzz say it worked.
   const clean = t => { const lines = String(t || "").replace(/[\u0000-\u001f]+/g, "\n").split("\n").map(x => x.trim()).filter(Boolean);
     const line = lines.find(x => /^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]/i.test(x)) || lines[0] || "";
     return norm(line.replace(/^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]\s*/i, "")); };
+  // the S/N families we know: BA + 3 digits (BA130D…), WDHL/XWHL/BDLG/BPYT, and Brekr (10 digits starting with 10)
+  const familySn = c => isBrekrSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
   let stream = null, scanning = false, detectorP = null;
   function camModal() {
     let m = document.getElementById("liveCam"); if (m) return m;
     m = document.createElement("div"); m.id = "liveCam"; m.hidden = true;
     m.style.cssText = "position:fixed;inset:0;z-index:75;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(10,16,22,.6)";
     m.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border-radius:8px;padding:16px;width:min(560px,100%);display:flex;flex-direction:column;gap:10px">' +
-      '<strong style="font-size:17px">Scan the barcode</strong>' +
-      '<div style="position:relative;background:#000;border-radius:8px;overflow:hidden"><video id="liveVideo" playsinline muted style="display:block;width:100%;max-height:60vh;object-fit:cover"></video>' +
-      '<div aria-hidden="true" style="position:absolute;left:10%;right:10%;top:25%;bottom:25%;border:2px solid #fa530b;border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,.25)"></div></div>' +
+      '<strong style="font-size:17px">Scan the label</strong>' +
+      '<div id="liveBox" style="position:relative;background:#000;border-radius:8px;overflow:hidden;touch-action:manipulation"><video id="liveVideo" playsinline muted style="display:block;width:100%;max-height:60vh;object-fit:cover"></video>' +
+      '<div id="liveFrame" aria-hidden="true" style="position:absolute;left:5%;right:5%;top:10%;bottom:10%;border:3px solid #fa530b;border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,.28);transition:border-color .15s"></div>' +
+      '<div id="liveSeen" aria-live="polite" style="position:absolute;left:5%;right:5%;bottom:calc(10% + 6px);text-align:center;font:600 15px var(--f-sans,system-ui);color:#fff;text-shadow:0 1px 3px #000"></div>' +
+      '<div id="liveZoom" style="position:absolute;right:8px;top:8px;display:flex;gap:4px" hidden></div></div>' +
       '<div id="liveMsg" style="font-size:13px;color:var(--muted,#5b6876)">Starting camera…</div>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">' +
       '<button type="button" class="btn ghost" id="liveTorch" hidden>Light on</button>' +
@@ -476,6 +506,12 @@
     const m = document.getElementById("liveCam"); if (m) m.hidden = true; scanning = false;
     if (stream) { for (const t of stream.getTracks()) t.stop(); stream = null; }
     const v = document.getElementById("liveVideo"); if (v) v.srcObject = null;
+  }
+  let audio = null;
+  function beep() {   // a short, friendly beep when a code is taken
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); const o = audio.createOscillator(), g = audio.createGain();
+      o.type = "sine"; o.frequency.value = 1320; g.gain.setValueAtTime(0.0001, audio.currentTime); g.gain.exponentialRampToValueAtTime(0.25, audio.currentTime + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.14);
+      o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.15); } catch {}
   }
   const loadZX = () => window.ZXing ? Promise.resolve() : new Promise((res, rej) => { const s = document.createElement("script"); s.src = "zxing.min.js"; s.onload = res; s.onerror = rej; document.head.append(s); });
   // Returns a function that reads codes from the video: the built-in reader when the phone has one, else ZXing.
@@ -498,70 +534,116 @@
       let n = 0;
       return { kind: "zxing", read: async v => {
         const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return [];
-        const sw = vw * .8, sh = vh * .5, sx = (vw - sw) / 2, sy = (vh - sh) / 2;   // the middle of the picture, where the frame is
-        const k = Math.min(1, 1000 / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+        const sw = vw * .9, sh = vh * .8, sx = (vw - sw) / 2, sy = (vh - sh) / 2;   // the part of the picture inside the frame
+        const k = Math.min(1, (n % 2 ? 1400 : 1000) / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);   // small and larger copies take turns
         cx.drawImage(v, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
         const r = ++n % 3 ? fast : hard;   // mostly the quick read, every third try the thorough one
-        try { return [r.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText()]; }
-        catch { return []; } finally { try { r.reset(); } catch {} }
+        const out = [];
+        for (const Bin of [ZXing.HybridBinarizer, ZXing.GlobalHistogramBinarizer]) {
+          try { out.push(r.decodeWithState(new ZXing.BinaryBitmap(new Bin(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText()); break; }
+          catch {} finally { try { r.reset(); } catch {} }
+          if (r === fast) break;
+        }
+        return out;
       } };
     })().catch(e => { detectorP = null; throw e; });
     return detectorP;
   }
   async function openCam() {
-    const m = camModal(), msg = m.querySelector("#liveMsg"), video = m.querySelector("#liveVideo"), torch = m.querySelector("#liveTorch");
-    m.hidden = false; msg.textContent = "Starting camera…"; torch.hidden = true;
+    const m = camModal(), msg = m.querySelector("#liveMsg"), video = m.querySelector("#liveVideo"), torch = m.querySelector("#liveTorch"),
+      frame = m.querySelector("#liveFrame"), seen = m.querySelector("#liveSeen"), zoomBox = m.querySelector("#liveZoom");
+    m.hidden = false; msg.textContent = "Starting camera…"; torch.hidden = true; zoomBox.hidden = true; seen.textContent = ""; frame.style.borderColor = "#fa530b";
     try {
+      const want = { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } };
       const [s, det] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } }),
+        navigator.mediaDevices.getUserMedia({ audio: false, video: want }).catch(() => navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" } } })),
         makeDetector()]);
       if (m.hidden) { for (const t of s.getTracks()) t.stop(); return; }   // closed while starting
       stream = s; video.srcObject = s; await video.play();
       const track = s.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {};
-      if (caps.focusMode && caps.focusMode.includes("continuous")) track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+      const set = c => track.applyConstraints({ advanced: [c] }).catch(() => {});
+      if (caps.focusMode && caps.focusMode.includes("continuous")) set({ focusMode: "continuous" });
       if (caps.torch) { let on = false; torch.hidden = false; torch.textContent = "Light on";
-        torch.onclick = () => { on = !on; track.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}); torch.textContent = on ? "Light off" : "Light on"; }; }
-      msg.textContent = "Hold the label inside the orange frame. The printed S/N is read first; the barcode is the backup.";
+        torch.onclick = () => { on = !on; set({ torch: on }); torch.textContent = on ? "Light off" : "Light on"; }; }
+      // zoom: a small label stays sharp from a normal distance (phones can't focus very close)
+      if (caps.zoom && caps.zoom.max >= 1.5) {
+        const steps = [1, 2, 3].filter(z => z >= (caps.zoom.min || 1) && z <= caps.zoom.max), start = steps.includes(2) ? 2 : steps[steps.length - 1];
+        const pick = z => { set({ zoom: z }); for (const b of zoomBox.children) { const on = +b.dataset.z === z; b.style.background = on ? "#fa530b" : "rgba(0,0,0,.55)"; } };
+        zoomBox.replaceChildren(...steps.map(z => { const b = document.createElement("button"); b.type = "button"; b.dataset.z = z; b.textContent = z + "x";
+          b.style.cssText = "border:0;border-radius:999px;color:#fff;font:600 13px system-ui;padding:6px 10px;min-width:44px;min-height:36px;cursor:pointer";
+          b.addEventListener("click", e => { e.stopPropagation(); pick(z); }); return b; }));
+        zoomBox.hidden = false; pick(start);
+      }
+      // tap the picture to focus again
+      m.querySelector("#liveBox").onclick = e => {
+        if (e.target.closest("#liveZoom")) return;
+        const r = video.getBoundingClientRect(), poi = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+        if (caps.focusMode && caps.focusMode.includes("single-shot")) { set({ focusMode: "single-shot", pointsOfInterest: [poi] }); setTimeout(() => caps.focusMode.includes("continuous") && set({ focusMode: "continuous" }), 1500); }
+        else if (caps.pointsOfInterest) set({ pointsOfInterest: [poi] });
+      };
+      msg.textContent = "Hold the label inside the orange frame, about a hand's width away. Tap the picture to focus.";
       const types = new Set(((st.settings && st.settings.types) || []).map(t => norm(t.name)));
       const artType = a => { a = norm(a); if (!a) return ""; const t = ((st.settings && st.settings.types) || []).find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)); return t ? norm(t.name) : ""; };
       const setType = code => { const sel = document.getElementById("model"), opt = [...sel.options].find(o => norm(o.value) === code); if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event("change", { bubbles: true })); } };
-      let last = "", lastAt = 0, done = false, ocrOk = true, ocrSn = "", bar = "", awb = false; const startAt = Date.now(); scanning = true;
+      const known = new Set([...st.docs.values()].map(b => norm(b.sn)));   // S/Ns already in the system
+      let last = "", lastAt = 0, done = false, ocrOk = true, awb = false; const startAt = Date.now(); scanning = true;
+      const barSeen = new Map(), textSeen = new Map();   // code -> times read
+      const count = (map, c) => { const n = (map.get(c) || 0) + 1; map.set(c, n); return n; };
       const finish = (code, how) => {   // fill in the S/N and go on with the form
-        if (done) return; done = true; closeCam(); if (navigator.vibrate) navigator.vibrate(60);
-        const sn = document.getElementById("sn"); sn.value = code; sn.focus();
-        sn.dispatchEvent(new Event("input", { bubbles: true }));
-        setTimeout(() => sn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), 50);
-        const hint = document.getElementById("camHint"); if (hint) hint.textContent = how === "text" ? `Read from the printed label: ${code}. Check it against the label.` : `Barcode read: ${code}.`;
+        if (done) return; done = true; frame.style.borderColor = "#16a34a"; seen.textContent = code; beep(); if (navigator.vibrate) navigator.vibrate(60);
+        setTimeout(() => {
+          closeCam();
+          const sn = document.getElementById("sn"); sn.value = code; sn.focus();
+          sn.dispatchEvent(new Event("input", { bubbles: true }));
+          setTimeout(() => sn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), 50);
+          const hint = document.getElementById("camHint"); if (hint) hint.textContent = how === "text" ? `Read from the printed label: ${code}. Check it against the label.` : `Barcode read: ${code}.`;
+        }, 250);
       };
-      // 1. the printed letters and digits, read from the middle of the picture
+      // 1. the printed letters and digits. The reader takes turns between a grey copy of the frame and a black-and-white
+      //    copy with the barcode bars wiped (much better for the small number under a barcode), each read as a block
+      //    and as scattered words.
       (async () => {
         let w; try { w = await getOCR(); } catch { ocrOk = false; return; }
-        const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true }); let tries = 0;
+        const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+        const turns = [["clean", "6"], ["all", "6"], ["clean", "11"], ["all", "11"]];
+        let tries = 0;
         while (scanning && !m.hidden && !done) {
           const vw = video.videoWidth, vh = video.videoHeight;
           if (vw) {
-            const sw = vw * .8, sh = vh * .5, k = Math.min(1, 1400 / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
-            cx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
-            try { const p = await readText(w, cv, [++tries % 2 ? "6" : "11"]);   // block and scattered reading take turns
+            const sw = vw * .9, sh = vh * .8, k = Math.min(2, 2200 / sw);   /* small print reads better a bit larger */
+            cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+            cx.filter = "grayscale(1) contrast(1.3)"; cx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, cv.width, cv.height); cx.filter = "none";
+            const [where, psm] = turns[tries++ % turns.length]; let img = cv;
+            if (where === "clean") img = cleanFrame(cv);
+            try { const p = await readText(w, img, [psm]);
               if (p.art && artType(p.art)) setType(artType(p.art));
-              if (p.sn && p.how !== "guess" && p.conf >= 50) { if (p.sn === ocrSn || p.how === "label" || p.sn === bar) { finish(p.sn, "text"); return; } ocrSn = p.sn; }   // a code read twice, or printed after S/N, counts
+              if (p.sn && p.how !== "guess" && !done && (p.conf >= 45 || known.has(p.sn) || barSeen.has(p.sn))) {   /* a weak read does not count */
+                const n = count(textSeen, p.sn); seen.textContent = p.sn;
+                if (known.has(p.sn) || barSeen.has(p.sn) || n >= 2 || (p.how === "label" && p.conf >= 70)) { finish(p.sn, "text"); return; }
+              }
             } catch {}
           }
-          await new Promise(r => setTimeout(r, 120));
+          await new Promise(r => setTimeout(r, 40));
         }
       })();
-      // 2. the barcode: used when the text gives nothing within 3 seconds, or when it says the same
+      // 2. the barcode
       const tick = async () => {
         if (!scanning || m.hidden || done) return;
         let codes = []; try { codes = await det.read(video); } catch {}
         for (const raw of codes) {
           const code = clean(raw); if (!code) continue;
           if (types.has(code)) { if (code !== last) { setType(code); msg.textContent = `Type ${code} read. Now hold the serial number in the frame.`; } last = code; lastAt = Date.now(); continue; }
-          if (looksLikeSn(code) || isBrekrSn(code)) bar = fixSn(code);
+          if (looksLikeSn(code) || isBrekrSn(code)) {
+            const sn = fixSn(code), n = count(barSeen, sn); seen.textContent = sn;
+            // sure enough: one of our S/N families read twice, a known S/N, or what the text reader also saw
+            if ((familySn(sn) && n >= 2) || known.has(sn) || textSeen.has(sn)) { finish(sn, "barcode"); return; }
+          }
           else if (isAwb(code) && !awb) { awb = true; msg.textContent = "This barcode is a shipping (AWB) number, not the S/N. Hold the printed serial number in the frame."; }
         }
-        if (bar && (!ocrOk || bar === ocrSn || Date.now() - startAt > 3000)) { finish(bar, "barcode"); return; }
-        setTimeout(tick, det.kind === "native" ? 60 : 30);
+        // another barcode: used when the text reader can't confirm it within 2.5 seconds
+        const best = [...barSeen].sort((a, b) => b[1] - a[1])[0];
+        if (best && best[1] >= 2 && (!ocrOk || Date.now() - startAt > 2500)) { finish(best[0], "barcode"); return; }
+        setTimeout(tick, det.kind === "native" ? 40 : 50);   /* leave room for the text reader on slower phones */
       };
       tick();
     } catch (e) {
