@@ -309,7 +309,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-11a</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18a</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
@@ -383,7 +383,8 @@
   const looksLikeSn = s => s.length >= 8 && s.length <= 32 && /[A-Z]/.test(s) && /\d{3}/.test(s);
   // BA130 serial numbers always go on with a D (often read as 0 or O); a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
-  const isAwb = c => /^\d{10,12}$/.test(String(c || "").replace(/[-\s]/g, ""));   // a shipping (AWB) number, not an S/N
+  const isBrekrSn = c => /^10\d{8}$/.test(String(c || ""));   // Brekr B4000: 10 digits starting with 10, under the barcode on the box
+  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   // how: "label" = printed after S/N or Serial, "family" = a known S/N start, "guess" = the likeliest code on the label
   function parseLabel(text) {
     const lines = String(text || "").toUpperCase().split(/\n+/).map(l => l.trim()).filter(Boolean);
@@ -397,9 +398,15 @@
     const am = lines.join(" ").match(/ART\s*(?:#|NR\.?|NO\.?)?\s*[:.]?\s*(BA0{2}\d{3})/); art = am ? am[1] : (tokens.find(t => /^BA0{2}\d{3}$/.test(t)) || "");
     const fam = t => { const m = fixSn(t).match(/(BA\d{3}|WDHL|XWHL|BDLG|BPYT)/); t = fixSn(t); return m && m.index <= 2 ? t.slice(m.index) : ""; };   // a known S/N start, also when a stray character was read in front of it
     if (sn && how === "label" && fam(sn)) sn = fam(sn);
+    { /* a Brekr box label: "Type: 10.00899.01", and the 10-digit S/N under the barcode */
+      const all = lines.join(" "), tm = all.match(/TYPE\s*[:.;]?\s*(\d{2})\s*[.,]\s*(\d{5})\s*[.,]\s*(\d{2})/), brekr = /BR[E3]KR/.test(all) || !!tm;
+      if (tm) art = tm[1] + "." + tm[2] + "." + tm[3];
+      const bs = lines.flatMap(l => l.split(/\s+/)).map(t => t.replace(/[OQD]/g, "0").replace(/[IL|]/g, "1").replace(/[^0-9]/g, "")).find(t => /^10\d{8}$/.test(t));
+      if (!sn && bs) { sn = bs; how = brekr ? "label" : "family"; }
+    }
     if (!sn) { const t = tokens.map(fam).find(t => t && looksLikeSn(t) && t !== art); if (t) { sn = t; how = "family"; } }
     if (!sn) { const t = tokens.filter(t => looksLikeSn(t) && t !== art).sort((a, b) => b.length - a.length)[0]; if (t) { sn = t; how = "guess"; } }
-    return { sn: fixSn(norm(sn)), art: norm(art), how };
+    return { sn: fixSn(norm(sn)), art: /^\d{2}\.\d{5}\.\d{2}$/.test(art) ? art : norm(art), how };
   }
   async function toCanvas(src, max, turn) {   // a picture, scaled down to max px on its long side, optionally turned a quarter
     const bmp = await createImageBitmap(src), k = Math.min(1, max / Math.max(bmp.width, bmp.height));
@@ -422,6 +429,13 @@
     const w = await getOCR(); let guess = null, art = "";
     for (const turn of [0, 1, -1]) {   // as taken, then turned a quarter either way for upright labels
       const p = await readText(w, await toCanvas(file, 1800, turn));
+      art = art || p.art;
+      if (p.sn && p.how !== "guess") return { sn: p.sn, art: p.art || art, unsure: p.conf < 55 };
+      if (p.sn && !guess) guess = p;
+      if (/^\d{2}\.\d{5}\.\d{2}$/.test(art)) break;   // a Brekr label, upright: read it larger below instead of turned
+    }
+    { /* not sure yet: read the photo once more at a larger size, which helps with small printed numbers (like the Brekr S/N) */
+      const p = await readText(w, await toCanvas(file, 2600, 0));
       art = art || p.art;
       if (p.sn && p.how !== "guess") return { sn: p.sn, art: p.art || art, unsure: p.conf < 55 };
       if (p.sn && !guess) guess = p;
@@ -507,6 +521,7 @@
         torch.onclick = () => { on = !on; track.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}); torch.textContent = on ? "Light off" : "Light on"; }; }
       msg.textContent = "Hold the label inside the orange frame. The printed S/N is read first; the barcode is the backup.";
       const types = new Set(((st.settings && st.settings.types) || []).map(t => norm(t.name)));
+      const artType = a => { a = norm(a); if (!a) return ""; const t = ((st.settings && st.settings.types) || []).find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)); return t ? norm(t.name) : ""; };
       const setType = code => { const sel = document.getElementById("model"), opt = [...sel.options].find(o => norm(o.value) === code); if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event("change", { bubbles: true })); } };
       let last = "", lastAt = 0, done = false, ocrOk = true, ocrSn = "", bar = "", awb = false; const startAt = Date.now(); scanning = true;
       const finish = (code, how) => {   // fill in the S/N and go on with the form
@@ -526,7 +541,7 @@
             const sw = vw * .8, sh = vh * .5, k = Math.min(1, 1400 / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
             cx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
             try { const p = await readText(w, cv, [++tries % 2 ? "6" : "11"]);   // block and scattered reading take turns
-              if (p.art && types.has(p.art)) setType(p.art);
+              if (p.art && artType(p.art)) setType(artType(p.art));
               if (p.sn && p.how !== "guess" && p.conf >= 50) { if (p.sn === ocrSn || p.how === "label" || p.sn === bar) { finish(p.sn, "text"); return; } ocrSn = p.sn; }   // a code read twice, or printed after S/N, counts
             } catch {}
           }
@@ -540,7 +555,7 @@
         for (const raw of codes) {
           const code = clean(raw); if (!code) continue;
           if (types.has(code)) { if (code !== last) { setType(code); msg.textContent = `Type ${code} read. Now hold the serial number in the frame.`; } last = code; lastAt = Date.now(); continue; }
-          if (looksLikeSn(code)) bar = fixSn(code);
+          if (looksLikeSn(code) || isBrekrSn(code)) bar = fixSn(code);
           else if (isAwb(code) && !awb) { awb = true; msg.textContent = "This barcode is a shipping (AWB) number, not the S/N. Hold the printed serial number in the frame."; }
         }
         if (bar && (!ocrOk || bar === ocrSn || Date.now() - startAt > 3000)) { finish(bar, "barcode"); return; }
