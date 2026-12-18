@@ -13,12 +13,12 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218d"></script>
+<script src="excel-store.js?v=20261218e"></script>
 <script>
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18d";
+  const BUILD = "2026-12-18e";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -271,6 +271,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
 .spot.z-defect{background:var(--danger-soft);border-color:transparent}.spot.z-defect .ty{color:var(--danger)}
 .spot.z-marketing{background:var(--mkt-soft);border-color:transparent}.spot.z-marketing .ty{color:var(--mkt)}
 .spot.z-any{background:var(--tmp-soft);border-color:transparent}.spot.z-any .ty{color:var(--tmp)}
+.spot.z-brekr{background:var(--out-soft);border-color:transparent;min-height:92px}.spot.z-brekr .ty{color:var(--out)}
 .spot.zone{min-height:74px;font-family:var(--f-sans)}
 .spot.zone .ty{font-family:var(--f-sans)}
 .wallrow .stack > .spot{flex:1}
@@ -512,7 +513,7 @@ td.dim{color:var(--muted)}
 <div class="modal" id="crateModal" hidden>
   <div class="box">
     <h2>Boxes</h2>
-    <div class="hint" style="margin-top:-6px">Boxes stand in stacks on side 1 and side 2, box 1 at the bottom and at most 8 high. Each box is one storage location named after its sticker, e.g. 1-A-3. Put a box on top of a stack or take the top box off; the history log is always kept.</div>
+    <div class="hint" style="margin-top:-6px">Boxes stand in stacks on side 1 and side 2, box 1 at the bottom, at most 8 high on side 1 and 6 high on side 2. Each box is one storage location named after its sticker, e.g. 1-A-3. Put a box on top of a stack or take the top box off; the history log is always kept.</div>
     <div id="crateBody"></div>
     <div class="rowbtns"><button class="btn ghost" id="crateClose" type="button">Close</button></div>
   </div>
@@ -641,7 +642,7 @@ td.dim{color:var(--muted)}
   const contentsOf = r => r.used ? [r.types.size>1 ? "mixed types" : [...r.types][0], r.conds.size>1 ? "mixed status" : [...r.conds][0]].filter(Boolean).join(" · ") : "empty";
   const fits = (r, type, cond) => r.used===0 || ((!type || (r.types.size===1 && r.types.has(type))) && r.conds.size===1 && r.conds.has(cond));
   // Shelves this battery may go on: same type and status, or empty; part-filled ones first so shelves fill up.
-  const ZONE_NAME = { defect: "Broken bin", marketing: "Marketing", any: "Temporary" };
+  const ZONE_NAME = { defect: "Broken bin", marketing: "Marketing", any: "Temporary", brekr: "Brekr corner" };
   const zoneFor = (cond, purpose) => BAD.has(cond) ? "defect" : purpose === "Marketing" ? "marketing" : "";
   const levelOf = name => { const m = String(name).match(/^\d-[A-Z]-(\d+)$/i); return m ? m[1].padStart(2,"0") : "99"; };   // lower boxes and shelf levels first
   // Best spots for this battery. Defect batteries go to the broken area and Marketing batteries to the
@@ -655,7 +656,7 @@ td.dim{color:var(--muted)}
       const inStack = new Map(); for (const b of S.bats.values()) if (b.status==="in" && b.sn!==sn && stackKey(b.location)) { const k = stackKey(b.location), v = inStack.get(k) || { br:0, other:0 }; v[isBrekr(b.model) ? "br" : "other"]++; inStack.set(k, v); }
       const rank = r => { const v = inStack.get(stackKey(r.name)); return !v ? 1 : v.br ? 0 : 2; };
       const boxes = open.filter(r => r.crate && r.used===0).sort((a,b) => rank(a) - rank(b) || boxLevel(a.name) - boxLevel(b.name) || natural(a.name, b.name));
-      return [...boxes, ...open.filter(r => r.only === "any")];
+      return [...open.filter(r => r.only === "brekr"), ...boxes, ...open.filter(r => r.only === "any")];   /* the Brekr corner first */
     }
     const normal = open.filter(r => !r.only && fits(r, type, cond))
       .sort((a, b) => (b.used > 0) - (a.used > 0) || b.used - a.used || levelOf(a.name).localeCompare(levelOf(b.name)) || natural(a.name, b.name));
@@ -665,6 +666,7 @@ td.dim{color:var(--muted)}
   function spotProblem(r, type, cond, purpose, sn) {
     if (!r) return "";
     { const sp = stackProblem(r.name, type, sn); if (sp) return sp; }
+    if (r.only === "brekr") return isBrekr(type) ? "" : `${r.name} is meant for Brekr batteries.`;
     if (r.only) return r.only === "any" || r.only === zoneFor(cond, purpose) ? "" : `${r.name} is meant for ${r.only === "defect" ? "Defect" : "Marketing"} batteries.`;
     if (zoneFor(cond, purpose) && S.cfg.locations.some(l => l.only === zoneFor(cond, purpose))) return `This battery belongs in the ${ZONE_NAME[zoneFor(cond, purpose)]} area.`;
     return fits(r, type, cond) ? "" : `${r.name} now holds different types or statuses.`;
@@ -708,6 +710,15 @@ td.dim{color:var(--muted)}
   }
   const parseLines = txt => txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{ const i=l.indexOf("="); return i<0 ? [l,""] : [l.slice(0,i).trim(), l.slice(i+1).trim()]; }).filter(x=>x[0]);
   // Save the shared settings; whatever is not passed (types, locations, crate sizes) stays as it is.
+  // The Brekr corner (where side 1 and side 2 meet, about 1.6 box places) holds any number of Brekr batteries.
+  // It is one fixed location, BREKR; the first admin who opens the app after this update adds it.
+  let cornerAsked = false;
+  function ensureCorner() {
+    if (cornerAsked || !S.isAdmin || !S.db || !S.cfgLoaded) return;
+    cornerAsked = true;
+    if (S.cfg.locations.some(l => l.only === "brekr" || norm(l.name) === "BREKR")) return;
+    putSettings({ locations: [...S.cfg.locations, { name: "BREKR", cap: 0, only: "brekr" }] }).catch(() => { cornerAsked = false; });
+  }
   async function putSettings(part) {
     const v = Object.assign({ types:S.cfg.types, locations:S.cfg.locations, crateSizes:S.cfg.crateSizes||[] }, part, { updatedAt:Date.now() });
     await S.db.doc("settings/main").set(v);
@@ -1190,11 +1201,11 @@ td.dim{color:var(--muted)}
       return node;
     };
     const keys = side => [...groups[side].keys()].sort();
-    for (const [k, r] of Object.entries(zone)) if (!["MKT","TMP","BRK"].includes(k)) other.push(r);
+    for (const [k, r] of Object.entries(zone)) if (!["MKT","TMP","BRK","BREKR"].includes(k)) other.push(r);
     const plan = el("div",{class:"plan",style:"grid-template-columns:minmax(0,1fr) 190px"},
       el("div",{class:"door"}, el("span",{text:"Entrance"})),
       el("div",{}, el("div",{class:"walltag",text:"Side 1 · top wall"}), el("div",{class:"wallrow"}, ...keys("1").map(k => column("1", k)))),
-      el("div",{style:"grid-row:1 / span 2;grid-column:2"}, el("div",{class:"walltag",text:"Side 2 · right wall"}), el("div",{class:"wallcol"}, ...keys("2").map(k => column("2", k)))),
+      el("div",{style:"grid-row:1 / span 2;grid-column:2"}, zone.BREKR ? el("div",{style:"margin-bottom:10px"}, el("div",{class:"walltag",text:"Corner side 1 / side 2"}), el("div",{class:"stack"}, spot(zone.BREKR))) : null, el("div",{class:"walltag",text:"Side 2 · right wall"}), el("div",{class:"wallcol"}, ...keys("2").map(k => column("2", k)))),
       el("div",{class:"walk"}, "Walkway · check-in/out tablet by the entrance"),
       el("div",{style:"grid-column:1 / -1"}, el("div",{class:"walltag",text:"Side 3 · bottom wall"}),
         el("div",{class:"wallrow"},
@@ -1253,11 +1264,12 @@ td.dim{color:var(--muted)}
   }
 
   // ---------- boxes on side 1 and side 2 ----------
-  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A … 2-C on side 2), box 1 at the bottom, at most 8 high; stacks
+  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A and 2-B on side 2), box 1 at the bottom, at most 8 high on side 1 and 6 on side 2; stacks
   // are lettered from the entrance inward. Each box is one storage location named after its sticker (1-A-3 = side 1,
   // stack A, third box from the bottom) and its maximum comes from its size. The admin puts a box on top of a stack or
   // takes the top box off; taking off a box that still holds batteries asks first and then checks them out. The log stays.
-  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B","2-C"]]], STACK_MAX = 8;
+  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B"]]];
+  const stackMax = st => String(st).startsWith("2-") ? 6 : 8;   /* side 1 stacks up to 8 boxes, side 2 up to 6 */
   const boxNo = nm => { const m = String(nm).match(/^\d-[A-Z]-(\d+)$/i); return m ? +m[1] : 0; };
   const boxesIn = st => S.cfg.locations.filter(l => l.crate && l.name.toUpperCase().startsWith(st+"-")).sort((a,b) => boxNo(a.name) - boxNo(b.name));
   let crateAsk = null;   // the box waiting for confirmation
@@ -1293,7 +1305,7 @@ td.dim{color:var(--muted)}
         const chips = list.length ? el("div",{class:"boxchips"}, ...list.map(b => { const n = (use.get(b.name) || []).reduce((t, x) => t + roomOf(x.model, b.name), 0);   // room taken
             return el("button",{type:"button",class:"boxchip",style:"cursor:pointer;font:inherit;color:inherit",title:`${b.name}: ${b.crate}, ${n} of ${b.cap||"–"}. Tap to see what is in it, change the status or check it all out.`,onclick:()=>{ $("crateModal").hidden = true; openLocSheet(b.name); }}, el("b",{class:"mono",text:b.name}), ` ${b.crate} · ${n}/${b.cap||"–"}`); }))
           : el("div",{class:"hint",text:"No boxes yet."});
-        const head = el("div",{class:"crow"}, el("b",{class:"mono",text:st}), el("span",{class:"hint",text:`${list.length}/${STACK_MAX} boxes`}),
+        const head = el("div",{class:"crow"}, el("b",{class:"mono",text:st}), el("span",{class:"hint",text:`${list.length}/${stackMax(st)} boxes`}),
           top ? el("button",{class:"btn danger",type:"button",text:"Remove top box "+top.name,onclick:() => { if (inTop.length) { crateAsk = top.name; renderCrates(true); } else removeCrate(top.name, []); }}) : null);
         const parts = [head, chips];
         if (top && crateAsk===top.name) {
@@ -1310,7 +1322,7 @@ td.dim{color:var(--muted)}
                 if (!rs.value) { rs.classList.add("missing"); toast("Choose a reason for checking out.","err"); return; }
                 e.currentTarget.disabled = true; await removeCrate(top.name, inTop, rs.value, note.value.trim()); }}))));
         }
-        if (list.length < STACK_MAX) {
+        if (list.length < stackMax(st)) {
           const sz = el("select",{"aria-label":"Box size for "+st}, el("option",{value:"",text:sizes.length ? "Choose a size…" : "Add a size first"}), ...sizes.map(x => el("option",{value:x.name,text:`${x.name} (max ${x.cap})`})));
           const nm = `${st}-${list.length + 1}`;
           parts.push(el("div",{class:"crow add"}, sz, el("button",{class:"btn ghost",type:"button",text:"Put box "+nm+" on top",onclick:async () => { const x = sizes.find(y => y.name===sz.value); if (!x) { toast("Choose a box size.","err"); return; }
@@ -1374,6 +1386,8 @@ td.dim{color:var(--muted)}
   document.addEventListener("click", e => { if (Date.now() < noClickUntil && e.target.closest && e.target.closest("#mapView")) { e.preventDefault(); e.stopPropagation(); } }, true);
   function askMoveStack(from, to) {
     const a = stackContents(from), b = stackContents(to), swap = b.boxes.length > 0;
+    const tooHigh = [[a, to], [b, from]].find(([c, k]) => c.boxes.some(l => boxLevel(l.name) > stackMax(k)));
+    if (tooHigh) { toast(`${tooHigh[1]} takes at most ${stackMax(tooHigh[1])} boxes, so this stack can't go there.`, "err"); return; }
     const ex = a.boxes.slice().sort((x, y) => boxLevel(x.name) - boxLevel(y.name))[0];
     $("moveTitle").textContent = swap ? `Swap stacks ${from} and ${to}?` : `Move stack ${from} to ${to}?`;
     $("moveBody").replaceChildren(
@@ -1630,7 +1644,7 @@ td.dim{color:var(--muted)}
     const [db, user, downloads, sample] = await Promise.all([claude.use("db"), claude.use("user"), claude.use("downloads"), claude.use("sample")]);
     S.downloads = downloads; S.user = user; S.sample = sample;
     if (user) {
-      S.me = await user.me(); S.canEdit = S.me.canEdit; S.isAdmin = !!S.me.isOwner; $("setWrap").hidden = !S.isAdmin; S.canWrite = await user.can("data.write");
+      S.me = await user.me(); S.canEdit = S.me.canEdit; S.isAdmin = !!S.me.isOwner; $("setWrap").hidden = !S.isAdmin; setTimeout(ensureCorner, 0); S.canWrite = await user.can("data.write");
       if (S.canWrite === false) { banner("You have view-only access: you can look up batteries but not check them in or out."); $("submitBtn").disabled = true; }
       if (S.me.id) { { const nm=S.me.name||"You", ini=nm.trim().split(/\s+/).map(w=>w[0]).slice(0,2).join("").toUpperCase()||"?"; // account icon: tap it for your name and, in the Excel version, Sign out
         const menu = el("div",{class:"whomenu",role:"menu",hidden:""}, el("div",{class:"nm",text:nm}), S.me.email ? el("div",{class:"em",text:S.me.email}) : null,
@@ -1644,7 +1658,7 @@ td.dim{color:var(--muted)}
     if (!db) { S.loaded = true; banner("Couldn't connect to the Excel file."); renderLedger(); return; }
     S.db = db;
     const timer = setTimeout(()=>{ if (!S.loaded) banner("Still connecting to the stock list… check your connection."); }, 10000);
-    db.doc("settings/main").onSnapshot(d => { const v=d.exists ? d.data() : null; S.cfg = { types:(v&&Array.isArray(v.types)?v.types:[]), locations:(v&&Array.isArray(v.locations)?v.locations:[]), crateSizes:(v&&Array.isArray(v.crateSizes)?v.crateSizes:[]) }; renderLedger(); updateSnStatus(); if (S.openId) renderDrawer(); }, () => {});
+    db.doc("settings/main").onSnapshot(d => { const v=d.exists ? d.data() : null; S.cfgLoaded = d.exists; setTimeout(ensureCorner, 0); S.cfg = { types:(v&&Array.isArray(v.types)?v.types:[]), locations:(v&&Array.isArray(v.locations)?v.locations:[]), crateSizes:(v&&Array.isArray(v.crateSizes)?v.crateSizes:[]) }; renderLedger(); updateSnStatus(); if (S.openId) renderDrawer(); }, () => {});
     db.collection("batteries").onSnapshot(snap => {
       const m = new Map(); for (const d of snap.docs) { const v=d.data(); if (v && v.sn) m.set(d.id, v); }
       S.bats = m;
