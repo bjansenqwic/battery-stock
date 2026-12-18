@@ -311,7 +311,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18e</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18h</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
@@ -385,8 +385,10 @@
   const looksLikeSn = s => s.length >= 8 && s.length <= 32 && /[A-Z]/.test(s) && /\d{3}/.test(s);
   // BA130 serial numbers always go on with a D (often read as 0 or O); a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
-  const isBrekrSn = c => /^10\d{8}$/.test(String(c || ""));   // Brekr B4000: 10 digits starting with 10, under the barcode on the box
-  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
+  const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));   // Brekr B4000: 10 digits, 3rd-6th like year and month (1026070110, 3019112345)
+  const BREKR_TYPES = { "10.00284.02": "B4000 Gen 2" };   // Brekr type numbers we know, used when the type list has no code for them
+  const isNowos = c => /^10000\d{7}$/.test(String(c || ""));   // a Nowos barcode (12 digits, 10000…): used as the ID when the battery's own S/N can't be read any more
+  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && !isNowos(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   // how: "label" = printed after S/N or Serial, "family" = a known S/N start, "guess" = the likeliest code on the label
   function parseLabel(text) {
     const lines = String(text || "").toUpperCase().split(/\n+/).map(l => l.trim()).filter(Boolean);
@@ -403,7 +405,7 @@
     { /* a Brekr box label: "Type: 10.00899.01", and the 10-digit S/N under the barcode */
       const all = lines.join(" "), tm = all.match(/TYPE\s*[:.;]?\s*(\d{2})\s*[.,]\s*(\d{5})\s*[.,]\s*(\d{2})/), brekr = /BR[E3]KR/.test(all) || !!tm;
       if (tm) art = tm[1] + "." + tm[2] + "." + tm[3];
-      const bs = lines.flatMap(l => l.split(/\s+/)).map(t => t.replace(/[OQD]/g, "0").replace(/[IL|]/g, "1").replace(/[^0-9]/g, "")).find(t => /^10\d{8}$/.test(t));
+      const bs = lines.flatMap(l => l.split(/\s+/)).map(t => t.replace(/[OQD]/g, "0").replace(/[IL|]/g, "1").replace(/[^0-9]/g, "")).find(t => isBrekrSn(t));
       if (!sn && bs) { sn = bs; how = brekr ? "label" : "family"; }
     }
     if (!sn) { const t = tokens.map(fam).find(t => t && looksLikeSn(t) && t !== art); if (t) { sn = t; how = "family"; } }
@@ -479,8 +481,8 @@
   const clean = t => { const lines = String(t || "").replace(/[\u0000-\u001f]+/g, "\n").split("\n").map(x => x.trim()).filter(Boolean);
     const line = lines.find(x => /^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]/i.test(x)) || lines[0] || "";
     return norm(line.replace(/^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]\s*/i, "")); };
-  // the S/N families we know: BA + 3 digits (BA130D…), WDHL/XWHL/BDLG/BPYT, and Brekr (10 digits starting with 10)
-  const familySn = c => isBrekrSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
+  // the S/N families we know: BA + 3 digits (BA130D…), WDHL/XWHL/BDLG/BPYT, and Brekr (10 digits)
+  const familySn = c => isBrekrSn(c) || isNowos(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
   let stream = null, scanning = false, detectorP = null;
   function camModal() {
     let m = document.getElementById("liveCam"); if (m) return m;
@@ -525,6 +527,21 @@
           if (formats.length) { const d = new window.BarcodeDetector({ formats }); return { kind: "native", read: async v => (await d.detect(v)).map(x => x.rawValue) }; }
         } catch {}
       }
+      try {   /* the zxing-cpp reader (WebAssembly): reads dense and small codes far better than the JavaScript ZXing */
+        const Z = await new Promise((res, rej) => { if (window.ZXingWASM) return res(window.ZXingWASM);
+          const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js";
+          s.onload = () => window.ZXingWASM ? res(window.ZXingWASM) : rej(new Error("zxw")); s.onerror = rej; document.head.append(s); setTimeout(() => rej(new Error("zxw timeout")), 8000); });
+        const formats = ["Code128", "Code39", "Code93", "Codabar", "ITF", "EAN-13", "EAN-8", "QRCode", "DataMatrix"];
+        const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true }); let n = 0;
+        await Z.readBarcodes(new ImageData(8, 8), { formats });   // warm up: the wasm file loads now, not at the first frame
+        return { kind: "zxw", read: async v => {
+          const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return [];
+          const sw = vw * .9, sh = vh * .8, k = Math.min(1, 1280 / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+          cx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
+          const r = await Z.readBarcodes(cx.getImageData(0, 0, cv.width, cv.height), { formats, tryHarder: ++n % 3 === 0, maxNumberOfSymbols: 4 });
+          return (r || []).map(x => x.text).filter(Boolean);
+        } };
+      } catch {}
       await loadZX();
       const F = ZXing.BarcodeFormat, hints = new Map();
       hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.EAN_13, F.EAN_8, F.QR_CODE, F.DATA_MATRIX]);
@@ -583,7 +600,10 @@
       };
       msg.textContent = "Hold the label inside the orange frame, about a hand's width away. Tap the picture to focus.";
       const types = new Set(((st.settings && st.settings.types) || []).map(t => norm(t.name)));
-      const artType = a => { a = norm(a); if (!a) return ""; const t = ((st.settings && st.settings.types) || []).find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)); return t ? norm(t.name) : ""; };
+      const list = (st.settings && st.settings.types) || [];
+      const exact = a => { const t = list.find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)) || (BREKR_TYPES[a] && list.find(t => norm(t.name) === norm(BREKR_TYPES[a]))); return t ? norm(t.name) : ""; };
+      const near = a => { if (!/^\d{2}\.\d{5}\.\d{2}$/.test(a)) return ""; const n = [...new Set([...Object.keys(BREKR_TYPES), ...list.flatMap(t => (t.codes || []).map(norm))])].filter(c => c.length === a.length && [...c].filter((ch, i) => ch !== a[i]).length === 1); return n.length === 1 ? n[0] : ""; };   /* one digit misread */
+      const artType = a => { a = norm(a); if (!a) return ""; return exact(a) || exact(near(a)); };
       const setType = code => { const sel = document.getElementById("model"), opt = [...sel.options].find(o => norm(o.value) === code); if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event("change", { bubbles: true })); } };
       const known = new Set([...st.docs.values()].map(b => norm(b.sn)));   // S/Ns already in the system
       let last = "", lastAt = 0, done = false, ocrOk = true, awb = false; const startAt = Date.now(); scanning = true;
@@ -633,7 +653,7 @@
         for (const raw of codes) {
           const code = clean(raw); if (!code) continue;
           if (types.has(code)) { if (code !== last) { setType(code); msg.textContent = `Type ${code} read. Now hold the serial number in the frame.`; } last = code; lastAt = Date.now(); continue; }
-          if (looksLikeSn(code) || isBrekrSn(code)) {
+          if (looksLikeSn(code) || isBrekrSn(code) || isNowos(code)) {
             const sn = fixSn(code), n = count(barSeen, sn); seen.textContent = sn;
             // sure enough: one of our S/N families read twice, a known S/N, or what the text reader also saw
             if ((familySn(sn) && n >= 2) || known.has(sn) || textSeen.has(sn)) { finish(sn, "barcode"); return; }
@@ -643,7 +663,7 @@
         // another barcode: used when the text reader can't confirm it within 2.5 seconds
         const best = [...barSeen].sort((a, b) => b[1] - a[1])[0];
         if (best && best[1] >= 2 && (!ocrOk || Date.now() - startAt > 2500)) { finish(best[0], "barcode"); return; }
-        setTimeout(tick, det.kind === "native" ? 40 : 50);   /* leave room for the text reader on slower phones */
+        setTimeout(tick, det.kind === "zxing" ? 50 : 40);   /* leave room for the text reader on slower phones */
       };
       tick();
     } catch (e) {
