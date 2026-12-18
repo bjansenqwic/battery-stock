@@ -311,7 +311,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18h</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18i</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
@@ -386,7 +386,8 @@
   // BA130 serial numbers always go on with a D (often read as 0 or O); a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
   const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));   // Brekr B4000: 10 digits, 3rd-6th like year and month (1026070110, 3019112345)
-  const BREKR_TYPES = { "10.00284.02": "B4000 Gen 2" };   // Brekr type numbers we know, used when the type list has no code for them
+  const BREKR_TYPES = { "10.00899.01": "B4000 Gen 1", "10.00284.02": "B4000 Gen 2" };   // Brekr type numbers we know, used when the type list has no code for them
+  const brekrGen = a => { const m = String(a).match(/^10\.\d{5}\.0([123])$/); return m ? "B4000 Gen " + m[1] : ""; };   // any Brekr type ending .01/.02/.03 = Gen 1/2/3
   const isNowos = c => /^10000\d{7}$/.test(String(c || ""));   // a Nowos barcode (12 digits, 10000…): used as the ID when the battery's own S/N can't be read any more
   const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && !isNowos(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   // how: "label" = printed after S/N or Serial, "family" = a known S/N start, "guess" = the likeliest code on the label
@@ -601,7 +602,7 @@
       msg.textContent = "Hold the label inside the orange frame, about a hand's width away. Tap the picture to focus.";
       const types = new Set(((st.settings && st.settings.types) || []).map(t => norm(t.name)));
       const list = (st.settings && st.settings.types) || [];
-      const exact = a => { const t = list.find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)) || (BREKR_TYPES[a] && list.find(t => norm(t.name) === norm(BREKR_TYPES[a]))); return t ? norm(t.name) : ""; };
+      const exact = a => { const t = list.find(t => norm(t.name) === a || (t.codes || []).some(c => norm(c) === a)) || ((BREKR_TYPES[a] || brekrGen(a)) && list.find(t => norm(t.name) === norm(BREKR_TYPES[a] || brekrGen(a)))); return t ? norm(t.name) : ""; };
       const near = a => { if (!/^\d{2}\.\d{5}\.\d{2}$/.test(a)) return ""; const n = [...new Set([...Object.keys(BREKR_TYPES), ...list.flatMap(t => (t.codes || []).map(norm))])].filter(c => c.length === a.length && [...c].filter((ch, i) => ch !== a[i]).length === 1); return n.length === 1 ? n[0] : ""; };   /* one digit misread */
       const artType = a => { a = norm(a); if (!a) return ""; return exact(a) || exact(near(a)); };
       const setType = code => { const sel = document.getElementById("model"), opt = [...sel.options].find(o => norm(o.value) === code); if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event("change", { bubbles: true })); } };
