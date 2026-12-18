@@ -18,7 +18,7 @@
 /* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
    or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
 (() => {
-  const BUILD = "2026-12-18j";
+  const BUILD = "2026-12-18k";
   const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
   async function check() {
     try {
@@ -593,7 +593,7 @@ td.dim{color:var(--muted)}
     { re: /^(WDHL|XWHL)20/, types: ["BA00040","BA00045"], label: "a Trend battery" },
     { re: /^(WDHL|XWHL)/, types: ["BA00034","BA00035","BA00040","BA00045","BA00055","BA00060","BA00065","BA00070","BA00075","BA00080"], label: "an older WDHL/XWHL battery" },
     { re: /^BDLG/, types: ["BA00041"], label: "a Trend battery" },
-    { re: /^BPYT/, types: ["BA00140"], label: "a BA00140 battery" },
+    { re: /^BPYT/, types: ["BA00041","BA00045","BA00140"], label: "a BA00041, BA00045 or BA00140 battery" },   /* the same S/N kind for all three: choose */
   ];
   // Brekr B4000 scooter batteries: a 10-digit number (e.g. 1026070110 or 3019112345) printed with the barcode on the box.
   // The generation is not in it: it comes from the "Type: 10.00899.01" number on the label, linked to a type under Settings.
@@ -731,8 +731,10 @@ td.dim{color:var(--muted)}
     const part = {};
     if (!S.cfg.locations.some(l => l.only === "brekr" || norm(l.name) === "BREKR")) part.locations = [...S.cfg.locations, { name: "BREKR", cap: 0, only: "brekr" }];
     /* battery types the app needs: added (or given their S/N code) once, by the first admin who opens the app */
-    const NEED_TYPES = [{ name: "BA00140", codes: ["BPYT"] }];
+    const NEED_TYPES = [{ name: "BA00140", codes: [] }];
     let types = S.cfg.types, changed = false;
+    /* BPYT serial numbers can be BA00041, BA00045 or BA00140, so no type may claim the BPYT code by itself */
+    if (types.some(t => (t.codes || []).some(c => norm(c) === "BPYT"))) { types = types.map(t => (t.codes || []).some(c => norm(c) === "BPYT") ? Object.assign({}, t, { codes: t.codes.filter(c => norm(c) !== "BPYT") }) : t); changed = true; }
     for (const nt of NEED_TYPES) {
       const t = types.find(x => norm(x.name) === norm(nt.name));
       if (!t) { types = [...types, nt]; changed = true; }
