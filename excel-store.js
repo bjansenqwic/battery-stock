@@ -311,7 +311,7 @@
     d.innerHTML = '<div style="background:var(--surface,#fff);color:var(--ink,#14202c);border:1px solid var(--line,#d5dbe2);border-radius:8px;padding:28px;max-width:420px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;font-family:Figtree,system-ui,sans-serif">' +
       '<h1 style="margin:0;font-size:24px">Battery Stock</h1><p style="margin:0;color:var(--muted,#5b6876)">Sign in with your work Microsoft account to check batteries in and out.</p>' +
       '<button type="button" id="xlSignBtn" style="border:0;border-radius:999px;padding:13px 16px;font:600 16px Figtree,system-ui,sans-serif;cursor:pointer;background:var(--accent,#0a0a0a);color:var(--accent-ink,#fff)">Sign in with Microsoft</button>' +
-      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18i</div></div>';
+      '<div id="xlSignMsg" style="font-size:13px;color:var(--danger,#b42318)"></div><div style="font-size:11px;color:var(--muted,#5b6876)">App version 2026-12-18l</div></div>';
     document.body.append(d);
     d.querySelector("#xlSignMsg").textContent = msg || "";
     d.querySelector("#xlSignBtn").addEventListener("click", async () => {
@@ -386,6 +386,9 @@
   // BA130 serial numbers always go on with a D (often read as 0 or O); a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
   const isBrekrSn = c => /^\d{2}[12]\d(0[1-9]|1[0-2])\d{4}$/.test(String(c || ""));   // Brekr B4000: 10 digits, 3rd-6th like year and month (1026070110, 3019112345)
+  // a Bosch battery S/N: 63804-0087-09-797-41-IX30 (the second line on the label, also inside its DataMatrix code)
+  const boschSn = c => { const m = String(c || "").toUpperCase().match(/(\d{5})\s*-\s*(\d{4})\s*-\s*(\d{2})\s*-\s*(\d{3})\s*-\s*(\d{2})\s*-\s*([A-Z0-9]{4})/); return m ? m.slice(1).join("-") : ""; };
+  const isBoschSn = c => /^\d{5}-\d{4}-\d{2}-\d{3}-\d{2}-[A-Z0-9]{4}$/.test(String(c || ""));
   const BREKR_TYPES = { "10.00899.01": "B4000 Gen 1", "10.00284.02": "B4000 Gen 2" };   // Brekr type numbers we know, used when the type list has no code for them
   const brekrGen = a => { const m = String(a).match(/^10\.\d{5}\.0([123])$/); return m ? "B4000 Gen " + m[1] : ""; };   // any Brekr type ending .01/.02/.03 = Gen 1/2/3
   const isNowos = c => /^10000\d{7}$/.test(String(c || ""));   // a Nowos barcode (12 digits, 10000…): used as the ID when the battery's own S/N can't be read any more
@@ -403,6 +406,7 @@
     const am = lines.join(" ").match(/ART\s*(?:#|NR\.?|NO\.?)?\s*[:.]?\s*(BA0{2}\d{3})/); art = am ? am[1] : (tokens.find(t => /^BA0{2}\d{3}$/.test(t)) || "");
     const fam = t => { const m = fixSn(t).match(/(BA\d{3}|WDHL|XWHL|BDLG|BPYT)/); t = fixSn(t); return m && m.index <= 2 ? t.slice(m.index) : ""; };   // a known S/N start, also when a stray character was read in front of it
     if (sn && how === "label" && fam(sn)) sn = fam(sn);
+    if (!sn && boschSn(lines.join(" ").replace(/[|]/g, "1"))) { sn = boschSn(lines.join(" ").replace(/[|]/g, "1")); how = "label"; }   // a Bosch label
     { /* a Brekr box label: "Type: 10.00899.01", and the 10-digit S/N under the barcode */
       const all = lines.join(" "), tm = all.match(/TYPE\s*[:.;]?\s*(\d{2})\s*[.,]\s*(\d{5})\s*[.,]\s*(\d{2})/), brekr = /BR[E3]KR/.test(all) || !!tm;
       if (tm) art = tm[1] + "." + tm[2] + "." + tm[3];
@@ -411,7 +415,7 @@
     }
     if (!sn) { const t = tokens.map(fam).find(t => t && looksLikeSn(t) && t !== art); if (t) { sn = t; how = "family"; } }
     if (!sn) { const t = tokens.filter(t => looksLikeSn(t) && t !== art).sort((a, b) => b.length - a.length)[0]; if (t) { sn = t; how = "guess"; } }
-    return { sn: fixSn(norm(sn)), art: /^\d{2}\.\d{5}\.\d{2}$/.test(art) ? art : norm(art), how };
+    return { sn: isBoschSn(sn) ? sn : fixSn(norm(sn)), art: /^\d{2}\.\d{5}\.\d{2}$/.test(art) ? art : norm(art), how };
   }
   async function toCanvas(src, max, turn) {   // a picture, scaled down to max px on its long side, optionally turned a quarter
     const bmp = await createImageBitmap(src), k = Math.min(1, max / Math.max(bmp.width, bmp.height));
@@ -479,11 +483,11 @@
   // is already in the system, or the same S/N read twice by the text reader. Shipping (AWB) barcodes are skipped.
   // The camera asks for full-HD, keeps focusing, and can zoom (2x by default where the phone allows) so a small label
   // stays sharp from a normal distance. Tap the picture to focus again. A beep and a buzz say it worked.
-  const clean = t => { const lines = String(t || "").replace(/[\u0000-\u001f]+/g, "\n").split("\n").map(x => x.trim()).filter(Boolean);
+  const clean = t => { if (boschSn(t)) return boschSn(t); const lines = String(t || "").replace(/[\u0000-\u001f]+/g, "\n").split("\n").map(x => x.trim()).filter(Boolean);
     const line = lines.find(x => /^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]/i.test(x)) || lines[0] || "";
     return norm(line.replace(/^(s\/?n|serial(\s*(no|nr|number))?)\s*[:#=]\s*/i, "")); };
   // the S/N families we know: BA + 3 digits (BA130D…), WDHL/XWHL/BDLG/BPYT, and Brekr (10 digits)
-  const familySn = c => isBrekrSn(c) || isNowos(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
+  const familySn = c => isBrekrSn(c) || isNowos(c) || isBoschSn(c) || /^(BA\d{3}[A-Z0-9]{5,}|(WDHL|XWHL|BDLG|BPYT)[A-Z0-9]{6,})$/.test(c);
   let stream = null, scanning = false, detectorP = null;
   function camModal() {
     let m = document.getElementById("liveCam"); if (m) return m;
@@ -537,9 +541,12 @@
         await Z.readBarcodes(new ImageData(8, 8), { formats });   // warm up: the wasm file loads now, not at the first frame
         return { kind: "zxw", read: async v => {
           const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return [];
-          const sw = vw * .9, sh = vh * .8, k = Math.min(1, 1280 / sw); cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+          // three views take turns: the frame quickly at 1280 px, the frame at full size, and the middle enlarged
+          // (small, dense codes like a Bosch DataMatrix need more pixels per square)
+          const turn = ++n % 3, f = turn === 0 ? .6 : 1, sw = vw * .9 * f, sh = vh * .8 * f, k = turn === 1 ? Math.min(1, 1280 / sw) : turn === 2 ? 1 : 1.7;
+          cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
           cx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
-          const r = await Z.readBarcodes(cx.getImageData(0, 0, cv.width, cv.height), { formats, tryHarder: ++n % 3 === 0, maxNumberOfSymbols: 4 });
+          const r = await Z.readBarcodes(cx.getImageData(0, 0, cv.width, cv.height), { formats, tryHarder: turn !== 1, maxNumberOfSymbols: 4 });
           return (r || []).map(x => x.text).filter(Boolean);
         } };
       } catch {}
@@ -654,7 +661,7 @@
         for (const raw of codes) {
           const code = clean(raw); if (!code) continue;
           if (types.has(code)) { if (code !== last) { setType(code); msg.textContent = `Type ${code} read. Now hold the serial number in the frame.`; } last = code; lastAt = Date.now(); continue; }
-          if (looksLikeSn(code) || isBrekrSn(code) || isNowos(code)) {
+          if (looksLikeSn(code) || isBrekrSn(code) || isNowos(code) || isBoschSn(code)) {
             const sn = fixSn(code), n = count(barSeen, sn); seen.textContent = sn;
             // sure enough: one of our S/N families read twice, a known S/N, or what the text reader also saw
             if ((familySn(sn) && n >= 2) || known.has(sn) || textSeen.has(sn)) { finish(sn, "barcode"); return; }
