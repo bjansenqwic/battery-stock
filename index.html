@@ -13,7 +13,7 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261218a"></script>
+<script src="excel-store.js?v=20261218b"></script>
 </head>
 <body>
 <title>Battery Stock</title>
@@ -105,7 +105,14 @@ button.stat{font:inherit;color:inherit;text-align:left;cursor:pointer;width:100%
 button.stat:hover{border-color:var(--ink)}
 .stat.idle .k::after{content:" ›"}
 .stat.idle.warn .v{color:var(--danger)}
-.pill.charge,.pill.status{background:var(--accent-soft);color:var(--ink)}
+.pill.charge,.pill.status,.pill.move{background:var(--accent-soft);color:var(--ink)}
+/* admin: press and hold a stack of boxes on the map, then drag it onto another stack */
+.stack.movable{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.stack.movable > .sh::after{content:" · hold to move";font-weight:500;opacity:.7}
+.stack.holding{box-shadow:inset 0 0 0 2px #fa530b;transition:box-shadow .5s}
+.stack.lifted{opacity:.45;outline:2px dashed #fa530b;outline-offset:2px}
+.stack.droptarget{outline:3px solid #fa530b;outline-offset:2px;background:var(--out-soft)}
+.dragghost{position:fixed;z-index:70;pointer-events:none;background:#fa530b;color:#fff;padding:8px 12px;border-radius:8px;font:600 14px var(--f-sans);transform:translate(-50%,-130%);box-shadow:0 6px 20px rgba(0,0,0,.25);white-space:nowrap}
 #crateBody{display:flex;flex-direction:column;gap:12px}
 .stackrow{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--line)}
 .boxchips{display:flex;flex-wrap:wrap;gap:6px}
@@ -434,7 +441,7 @@ td.dim{color:var(--muted)}
           <option value="">All statuses</option><option value="in">In stock</option><option value="out">Checked out</option>
         </select>
         <select id="fType" aria-label="Movement filter" hidden>
-          <option value="">All movements</option><option value="in">Check-ins</option><option value="out">Check-outs</option><option value="charge">Charges</option><option value="status">Status changes</option>
+          <option value="">All movements</option><option value="in">Check-ins</option><option value="out">Check-outs</option><option value="charge">Charges</option><option value="status">Status changes</option><option value="move">Box moves</option>
         </select>
         <button class="btn ghost" id="exportBtn" type="button" hidden>Export CSV</button>
       </div>
@@ -490,6 +497,13 @@ td.dim{color:var(--muted)}
     <div class="rowbtns"><button class="btn ghost" id="crateClose" type="button">Close</button></div>
   </div>
 </div>
+<div class="modal" id="moveModal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="moveTitle" style="width:min(520px,100%)">
+    <h2 id="moveTitle">Move stack</h2>
+    <div id="moveBody" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div class="rowbtns"><button class="btn ghost" id="moveCancel" type="button">Cancel</button><button class="btn" id="moveGo" type="button" style="font-size:14px;padding:9px 16px">Move</button></div>
+  </div>
+</div>
 <div class="modal" id="locModal" hidden>
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="locTitle">
     <div class="maphead"><h2 id="locTitle">Location</h2><button type="button" class="xbtn" id="locClose" aria-label="Close">×</button></div>
@@ -527,7 +541,7 @@ td.dim{color:var(--muted)}
   const toLocalInput = d => { const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
   const el = (tag, props={}, ...kids) => { const e=document.createElement(tag); for (const [k,v] of Object.entries(props)) { if (k==="class") e.className=v; else if (k==="text") e.textContent=v; else if (k.startsWith("on")) e.addEventListener(k.slice(2),v); else e.setAttribute(k,v);} for (const c of kids.flat()) if (c!=null) e.append(c.nodeType?c:document.createTextNode(String(c))); return e; };
   const pill = st => el("span",{class:"pill "+st,text: st==="in"?"In stock":"Out"});
-  const mvPill = t => el("span",{class:"pill "+t,text: t==="in"?"Check in":t==="charge"?"Charged":t==="status"?"Status":"Check out"});
+  const mvPill = t => el("span",{class:"pill "+t,text: t==="in"?"Check in":t==="charge"?"Charged":t==="status"?"Status":t==="move"?"Moved":"Check out"});
   const condPill = c => c ? el("span",{class:"pill cond"+(BAD.has(c)?" bad":""),text:c}) : "–";
   const boxTxt = v => v==="yes" ? "Yes" : v==="no" ? "No" : "–";
   const name = id => (id && S.profiles[id] && S.profiles[id].name) || (id && S.me && id===S.me.id ? (S.me.name||"You") : (id ? "Someone" : "–"));
@@ -1149,9 +1163,11 @@ td.dim{color:var(--muted)}
     };
     const column = (side, key, extra=[]) => {   // a stack of boxes or a shelf, top first
       const list = (groups[side].get(key) || []).slice().sort((a,b) => b.level - a.level);
-      return el("div",{class:"stack section"}, el("div",{class:"sh",text:`${side}-${key}`}),
+      const node = el("div",{class:"stack section"}, el("div",{class:"sh",text:`${side}-${key}`}),
         ...list.map(r => el("div",{class:"lvl"}, el("b",{text:r.level}), spot(r, "", true))),
         list.length ? null : el("div",{class:"hint",style:"font-size:11px;padding:4px 2px",text: side==="3" ? "No levels" : "No boxes yet"}), ...extra);
+      if (!target && S.isAdmin && side!=="3") armStackDrag(node, `${side}-${key}`);   /* admin: press and hold to move the whole stack */
+      return node;
     };
     const keys = side => [...groups[side].keys()].sort();
     for (const [k, r] of Object.entries(zone)) if (!["MKT","TMP","BRK"].includes(k)) other.push(r);
@@ -1287,6 +1303,86 @@ td.dim{color:var(--muted)}
     }
     box.replaceChildren(...kids);
   }
+  // ---------- admin: move a whole stack of boxes ----------
+  // Press and hold a stack on the map, drag it onto another stack and let go. An empty target stack takes the boxes;
+  // a target with boxes swaps places with it. The boxes keep their height (box 3 stays box 3) and get the new stack's
+  // name (1-A-3 becomes 2-B-3). Batteries stay in their box: each one gets a "Moved" line in the history log.
+  let drag = null, noClickUntil = 0;
+  function stackContents(k) {
+    const boxes = S.cfg.locations.filter(l => l.crate && stackKey(l.name)===k), names = new Set(boxes.map(l => l.name));
+    return { boxes, bats: [...S.bats.values()].filter(b => b.status==="in" && names.has(b.location)) };
+  }
+  function armStackDrag(node, key) {
+    node.dataset.stack = key; node.classList.add("movable");
+    node.addEventListener("pointerdown", e => {
+      if (e.button > 0 || drag || !S.isAdmin) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      const stop = () => { clearTimeout(timer); node.classList.remove("holding"); for (const [t, f] of offs) node.removeEventListener(t, f); };
+      const moved = ev => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) stop(); };
+      const offs = [["pointermove", moved], ["pointerup", stop], ["pointercancel", stop], ["pointerleave", stop]];
+      for (const [t, f] of offs) node.addEventListener(t, f);
+      node.classList.add("holding");
+      const timer = setTimeout(() => { stop(); liftStack(node, key, x0, y0); }, 550);
+    });
+    node.addEventListener("contextmenu", e => { if (drag || node.classList.contains("holding")) e.preventDefault(); });
+  }
+  function liftStack(node, key, x, y) {
+    const c = stackContents(key);
+    if (!c.boxes.length) { toast(`Stack ${key} has no boxes to move.`); return; }
+    if (navigator.vibrate) navigator.vibrate(40);
+    const ghost = el("div",{class:"dragghost",text:`${key} · ${c.boxes.length} box${c.boxes.length===1?"":"es"}, ${c.bats.length} batter${c.bats.length===1?"y":"ies"}`});
+    document.body.append(ghost); node.classList.add("lifted");
+    drag = { from: key, ghost, over: null };
+    const place = (cx, cy) => {
+      ghost.style.left = cx + "px"; ghost.style.top = cy + "px";
+      const hit = document.elementFromPoint(cx, cy), t = hit && hit.closest && hit.closest("#mapView [data-stack]"), k = t && t.dataset.stack !== key ? t.dataset.stack : null;
+      if (k !== drag.over) { for (const n of document.querySelectorAll(".stack.droptarget")) n.classList.remove("droptarget"); if (t && k) t.classList.add("droptarget"); drag.over = k; }
+    };
+    place(x, y);
+    const move = e => place(e.clientX, e.clientY);
+    const end = (e, cancelled) => {
+      document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", cancel); document.removeEventListener("keydown", esc);
+      const to = cancelled ? null : drag.over; ghost.remove(); drag = null; noClickUntil = Date.now() + 500;
+      for (const n of document.querySelectorAll(".stack.droptarget,.stack.lifted")) n.classList.remove("droptarget", "lifted");
+      if (to) askMoveStack(key, to); else toast(cancelled ? "Move cancelled." : "Drop the stack on another stack to move it.");
+    };
+    const up = e => end(e, false), cancel = e => end(e, true), esc = e => { if (e.key === "Escape") end(e, true); };
+    document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", cancel); document.addEventListener("keydown", esc);
+  }
+  /* while a stack is held, the page must not scroll under the finger, and the tap that ends the drag must not open a box */
+  document.addEventListener("touchmove", e => { if (drag && e.cancelable) e.preventDefault(); }, { passive: false });
+  document.addEventListener("click", e => { if (Date.now() < noClickUntil && e.target.closest && e.target.closest("#mapView")) { e.preventDefault(); e.stopPropagation(); } }, true);
+  function askMoveStack(from, to) {
+    const a = stackContents(from), b = stackContents(to), swap = b.boxes.length > 0;
+    const ex = a.boxes.slice().sort((x, y) => boxLevel(x.name) - boxLevel(y.name))[0];
+    $("moveTitle").textContent = swap ? `Swap stacks ${from} and ${to}?` : `Move stack ${from} to ${to}?`;
+    $("moveBody").replaceChildren(
+      el("div",{text: `${from}: ${a.boxes.length} box${a.boxes.length===1?"":"es"} with ${a.bats.length} batter${a.bats.length===1?"y":"ies"}.` + (swap ? ` ${to}: ${b.boxes.length} box${b.boxes.length===1?"":"es"} with ${b.bats.length} batter${b.bats.length===1?"y":"ies"}. The two stacks change places.` : ` ${to} is empty.`)}),
+      el("div",{class:"hint",text: `The boxes keep their height and take the name of their new stack, e.g. ${ex ? ex.name : from+"-1"} becomes ${ex ? to + ex.name.slice(from.length) : to+"-1"}. Batteries stay in their box; each one gets a "Moved" line in the history log. Change the stickers on the boxes too.`}));
+    $("moveGo").textContent = swap ? "Swap stacks" : "Move stack"; $("moveGo").disabled = false;
+    $("moveGo").onclick = async () => { $("moveGo").disabled = true; await moveStack(from, to); $("moveModal").hidden = true; };
+    $("moveModal").hidden = false; $("moveGo").focus();
+  }
+  async function moveStack(from, to) {
+    if (!S.isAdmin || !S.db) { toast("Only admins can move boxes.","err"); return; }
+    const ren = n => { const k = stackKey(n); return k===from ? to + n.slice(from.length) : k===to ? from + n.slice(to.length) : n; };
+    const crate = new Set(S.cfg.locations.filter(l => l.crate).map(l => l.name)), swap = [...crate].some(n => stackKey(n)===to);
+    const moving = [...S.bats.values()].filter(b => b.status==="in" && crate.has(b.location) && ren(b.location)!==b.location);
+    const locations = S.cfg.locations.map(l => l.crate && ren(l.name)!==l.name ? Object.assign({}, l, { name: ren(l.name) }) : l);
+    if (!(await saveCrates({ locations }, ""))) return;
+    let done = 0;
+    for (const b of moving) {
+      const id = docId(b.sn), prev = S.bats.get(id); if (!prev || prev.status!=="in") continue;
+      const at = Date.now(), nl = ren(prev.location);
+      const mv = { t:"move", at, loc: nl, model: prev.model||"", condition: prev.condition||"", purpose: prev.purpose||"", inBox: prev.inBox||"", reason: `From ${prev.location}`, note: `Stack ${from} moved to ${to}`, by: S.me && S.me.id || null };
+      const hist = (Array.isArray(prev.history) ? prev.history.slice() : []).concat(mv).sort((x, y) => x.at - y.at);
+      const next = Object.assign(JSON.parse(JSON.stringify(prev)), { location: nl, lastLocation: nl, updatedAt: at, updatedBy: mv.by, history: hist.slice(-HISTORY_CAP) });
+      try { await S.db.collection("batteries").doc(id).set(next); done++; }
+      catch { toast(`The boxes moved, but ${moving.length - done} batter${moving.length-done===1?"y":"ies"} still show the old box name (see "Other spots" on the map). Ask Claude or an admin to fix this.`, "err"); return; }
+    }
+    toast((swap ? `Stacks ${from} and ${to} swapped` : `Stack ${from} moved to ${to}`) + (done ? `; ${done} batter${done===1?"y":"ies"} moved with it` : "") + ".");
+  }
+
   // ---------- change the battery status of batteries in stock (one, or all in a location) ----------
   // The battery stays where it is; the change gets its own line in the history log.
   async function setStatus(list, cond, note, nm) {
@@ -1428,7 +1524,7 @@ td.dim{color:var(--muted)}
       el("div",{}, el("label",{text:"History"}),
         el("ul",{class:"timeline"}, ...hist.map(m=>el("li",{},
           el("div",{class:"row1"}, mvPill(m.t), el("span",{class:"mono hint",text:fmt(m.at)})),
-          el("div",{text:(m.t==="charge" ? ["Battery charged", m.loc && "at "+m.loc] : m.t==="status" ? ["Status changed to "+(m.condition||"–"), m.loc && "at "+m.loc] : [m.reason, m.loc && (m.t==="in"?"→ "+m.loc:"from "+m.loc), m.model]).filter(Boolean).join(" · ")}),
+          el("div",{text:(m.t==="charge" ? ["Battery charged", m.loc && "at "+m.loc] : m.t==="status" ? ["Status changed to "+(m.condition||"–"), m.loc && "at "+m.loc] : m.t==="move" ? ["Moved to "+(m.loc||"–"), m.reason] : [m.reason, m.loc && (m.t==="in"?"→ "+m.loc:"from "+m.loc), m.model]).filter(Boolean).join(" · ")}),
           el("div",{class:"hint",text:[m.ref && "Ref "+m.ref, m.condition, m.purpose && "For "+m.purpose, m.inBox && "In box: "+boxTxt(m.inBox)].filter(Boolean).join(" · ")}),
           m.note ? el("div",{class:"hint",text:m.note}) : null,
           el("div",{class:"hint",text:"By "+name(m.by)}))))),
@@ -1445,7 +1541,7 @@ td.dim{color:var(--muted)}
     let lines, fname; const day = toLocalInput(new Date()).slice(0,10);
     if (S.tab==="log") {
       await refreshProfiles(allMoves().map(m=>m.by));
-      lines = [["timestamp","serial_number","movement","reference_nr","battery_status","in_box","model","location","reason","note","by","for"], ...rowsFor().map(m=>[iso(m.at),m.sn,m.t==="in"?"check-in":m.t==="charge"?"charged":m.t==="status"?"status-change":"check-out",m.ref,m.condition,boxTxt(m.inBox),m.model,m.loc,m.reason,m.note,name(m.by),m.purpose])];
+      lines = [["timestamp","serial_number","movement","reference_nr","battery_status","in_box","model","location","reason","note","by","for"], ...rowsFor().map(m=>[iso(m.at),m.sn,m.t==="in"?"check-in":m.t==="charge"?"charged":m.t==="status"?"status-change":m.t==="move"?"move":"check-out",m.ref,m.condition,boxTxt(m.inBox),m.model,m.loc,m.reason,m.note,name(m.by),m.purpose])];
       fname = `battery-history-${day}.csv`;
     } else {
       lines = [["serial_number","stock","battery_status","for","in_box","reference_nr","model","location","last_location","last_check_in","last_check_out","last_reason","note"], ...rowsFor().map(b=>[b.sn,b.status==="in"?"in stock":"checked out",b.condition,b.purpose,boxTxt(b.inBox),b.ref,b.model,b.location,b.lastLocation,iso(b.lastIn),iso(b.lastOut),b.reason,b.note])];
@@ -1472,8 +1568,9 @@ td.dim{color:var(--muted)}
   for (const b of document.querySelectorAll(".views button")) b.addEventListener("click", () => setView(b.dataset.view));
   $("mapClose").addEventListener("click", () => { $("mapModal").hidden = true; });
   $("locClose").addEventListener("click", () => { $("locModal").hidden = true; });
-  for (const id of ["idleModal","crateModal","mapModal","locModal"]) $(id).addEventListener("click",e=>{ if (e.target===$(id)) { $(id).hidden=true; crateAsk=null; } });
-  document.addEventListener("keydown",e=>{ if (e.key==="Escape") { $("locModal").hidden=true; $("mapModal").hidden=true; $("idleModal").hidden=true; $("crateModal").hidden=true; crateAsk=null; } });
+  $("moveCancel").addEventListener("click", () => { $("moveModal").hidden = true; });
+  for (const id of ["idleModal","crateModal","mapModal","locModal","moveModal"]) $(id).addEventListener("click",e=>{ if (e.target===$(id)) { $(id).hidden=true; crateAsk=null; } });
+  document.addEventListener("keydown",e=>{ if (e.key==="Escape") { $("moveModal").hidden=true; $("locModal").hidden=true; $("mapModal").hidden=true; $("idleModal").hidden=true; $("crateModal").hidden=true; crateAsk=null; } });
   setInterval(()=>{ if (S.loaded) renderStats(); }, 3600000);   // a battery can pass its 3 months while the page stays open
     $("sn").addEventListener("keydown",e=>{
     if (e.key==="ArrowDown" && !$("snSuggest").hidden) { e.preventDefault(); moveSuggest(1); return; }
