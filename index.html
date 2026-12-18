@@ -492,7 +492,7 @@ td.dim{color:var(--muted)}
 <div class="modal" id="crateModal" hidden>
   <div class="box">
     <h2>Boxes</h2>
-    <div class="hint" style="margin-top:-6px">Boxes stand in stacks on side 1 and side 2, box 1 at the bottom and at most 6 high. Each box is one storage location named after its sticker, e.g. 1-A-3. Put a box on top of a stack or take the top box off; the history log is always kept.</div>
+    <div class="hint" style="margin-top:-6px">Boxes stand in stacks on side 1 and side 2, box 1 at the bottom and at most 8 high. Each box is one storage location named after its sticker, e.g. 1-A-3. Put a box on top of a stack or take the top box off; the history log is always kept.</div>
     <div id="crateBody"></div>
     <div class="rowbtns"><button class="btn ghost" id="crateClose" type="button">Close</button></div>
   </div>
@@ -1233,11 +1233,11 @@ td.dim{color:var(--muted)}
   }
 
   // ---------- boxes on side 1 and side 2 ----------
-  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A and 2-B on side 2), box 1 at the bottom, at most 6 high; stacks
+  // Boxes stand in stacks (1-A … 1-D on side 1, 2-A and 2-B on side 2), box 1 at the bottom, at most 8 high; stacks
   // are lettered from the entrance inward. Each box is one storage location named after its sticker (1-A-3 = side 1,
   // stack A, third box from the bottom) and its maximum comes from its size. The admin puts a box on top of a stack or
   // takes the top box off; taking off a box that still holds batteries asks first and then checks them out. The log stays.
-  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B"]]], STACK_MAX = 6;
+  const BOX_STACKS = [["1", "Side 1 · top wall", ["1-A","1-B","1-C","1-D"]], ["2", "Side 2 · right wall", ["2-A","2-B"]]], STACK_MAX = 8;
   const boxNo = nm => { const m = String(nm).match(/^\d-[A-Z]-(\d+)$/i); return m ? +m[1] : 0; };
   const boxesIn = st => S.cfg.locations.filter(l => l.crate && l.name.toUpperCase().startsWith(st+"-")).sort((a,b) => boxNo(a.name) - boxNo(b.name));
   let crateAsk = null;   // the box waiting for confirmation
