@@ -13,7 +13,7 @@
 <script src="config.js"></script>
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
-<script src="excel-store.js?v=20261211a"></script>
+<script src="excel-store.js?v=20261218a"></script>
 </head>
 <body>
 <title>Battery Stock</title>
@@ -559,7 +559,12 @@ td.dim{color:var(--muted)}
     { re: /^(WDHL|XWHL)/, types: ["BA00034","BA00035","BA00040","BA00045","BA00055","BA00060","BA00065","BA00070","BA00075","BA00080"], label: "an older WDHL/XWHL battery" },
     { re: /^BDLG/, types: ["BA00041"], label: "a Trend battery" },
   ];
+  // Brekr B4000 scooter batteries: a 10-digit number starting with 10 (e.g. 1026070110) under the barcode on the box.
+  // The generation is not in it: it comes from the "Type: 10.00899.01" number on the label, linked to a type under Settings.
+  const isBrekrSn = c => /^10\d{8}$/.test(String(c || ""));
+  const artType = art => { const a = norm(art); if (!a) return ""; const t = S.cfg.types.find(t => norm(t.name)===a || (t.codes||[]).some(c => norm(c)===a)); return t ? norm(t.name) : ""; };
   function snRule(sn) {
+    if (isBrekrSn(sn)) return { types: S.cfg.types.map(t => t.name).filter(n => /^B4000/i.test(n)), label: "a Brekr B4000 battery", brekr: true };
     const m = sn.match(/^BA(\d+)/);
     if (m) { const d = m[1].length >= 3 ? m[1].slice(0,3) : m[1].padStart(3,"0"); return { types: ["BA00"+d] }; }
     const f = SN_FAMILIES.find(x => x.re.test(sn)); return f ? { types: f.types, label: f.label } : null;
@@ -653,7 +658,7 @@ td.dim{color:var(--muted)}
     if (fromSn) { want=fromSn; src="sn"; }
     else if (prev && prev.model && inList(prev.model)) { want=prev.model; src="record"; }
     if (want && !inList(want)) { S.typeNote=`The serial number points to type ${want}, which is not in your type list. Add it under Settings, or choose the type below.`; want=""; }
-    if (!want && rule && rule.types.length>1) { S.typeChoices=rule.types.filter(inList); S.typeNote=`This serial number belongs to ${rule.label}, but doesn't say which type. Choose the type from the Art # on the label.`; }
+    if (!want && rule && rule.types.length>1) { S.typeChoices=rule.types.filter(inList); S.typeNote=`This serial number belongs to ${rule.label}, but doesn't say which type. ${rule.brekr ? "Choose the B4000 generation from the Type number on the box label." : "Choose the type from the Art # on the label."}`; }
     const kept = !want && ["chosen","label"].includes(S.typeSource) && $("model").value && (!S.typeChoices || S.typeChoices.includes($("model").value)) ? $("model").value : "";
     S.typeSource = want ? src : kept ? S.typeSource : "";
     fillSelects();
@@ -972,8 +977,8 @@ td.dim{color:var(--muted)}
   // S/N clean-up for what is read from a label: BA130 serial numbers always go on with a D (often read as 0 or O),
   // and a B at the start is sometimes read as 8
   const fixSn = s => String(s || "").replace(/^8A(?=\d{3})/, "BA").replace(/^BA130[0O]/, "BA130D");
-  const snLike = c => c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c);   // every S/N has letters and digits
-  const isAwb = c => /^\d{10,12}$/.test(String(c || "").replace(/[-\s]/g, ""));   // a shipping (AWB) number, not an S/N
+  const snLike = c => isBrekrSn(c) || (c.length >= 8 && /[A-Z]/.test(c) && /\d{3}/.test(c));   // an S/N has letters and digits; a Brekr S/N is 10 digits starting with 10
+  const isAwb = c => { const d = String(c || "").replace(/[-\s]/g, ""); return !isBrekrSn(d) && /^\d{10,12}$/.test(d); };   // a shipping (AWB) number, not an S/N
   async function readLabelText(file) {
     if (!S.sample) return window.bsOCR ? window.bsOCR(file).then(o => o && Object.assign(o, { sn: fixSn(o.sn) })) : null;   // outside Claude: the built-in text reader
     const lim = await S.sample.limits().catch(() => null);
@@ -986,7 +991,8 @@ td.dim{color:var(--muted)}
       'Read the printed text on the label. Reply with only JSON: {"sn": "...", "art": "...", "sn_unsure": false}. ' +
       'sn = the serial number printed after "SN", "SN nr.", "S/N" or "Serial" (not the voltage or capacity). art = the article number printed after "Art #", "Art#" or "Art nr". ' +
       'Copy the characters exactly as printed, without spaces. If part of the serial number is hard to read (scratched, blurred, covered), still give your best reading and set "sn_unsure": true. ' +
-      'Use "" only when a value is not on the label at all. Example: {"sn": "WDHL12FCE211200457", "art": "BA00070", "sn_unsure": false}',
+      'Use "" only when a value is not on the label at all. Example: {"sn": "WDHL12FCE211200457", "art": "BA00070", "sn_unsure": false}. ' +
+      'A BREKR box label is different: there sn = the 10-digit number printed under the barcode, and art = the number after "Type:", with its dots. Example: {"sn": "1026070110", "art": "10.00899.01", "sn_unsure": false}',
       { images: [file, ...crops] });
     return out && typeof out === "object" ? { sn: fixSn(norm(out.sn || "")), art: norm(out.art || ""), unsure: !!out.sn_unsure } : null;
   }
@@ -1013,20 +1019,21 @@ td.dim{color:var(--muted)}
       else if (r.err && !ai) throw r.err;
       settled = true;   // the barcode reader may still be busy; it must not overwrite the result
       if (ai) {
-        if (ai.art && !typeCode) { if (types.has(ai.art)) typeCode = ai.art; else note += ` Type ${ai.art} on the label is not in your type list. Add it under Settings.`; }
+        if (ai.art && !typeCode) { const at = artType(ai.art); if (at) typeCode = at; else note += /^\d{2}\.\d{5}\.\d{2}$/.test(ai.art) ? ` Brekr type ${ai.art} is not linked to a B4000 generation yet: choose the generation below. An admin can link it under Settings → Battery types, e.g. "B4000 Gen 1 = ${ai.art}".` : ` Type ${ai.art} on the label is not in your type list. Add it under Settings.`; }
       }
       if (typeCode) { S.typeChoices = null; fillSelects(); setType(typeCode); }
+      const typeShown = typeCode && $("model").value ? $("model").value : typeCode;   /* the type as it is written in the list */
       if (text) {
         $("sn").value = text; hideSuggest();
         if (!typeCode) autofillType(); else { S.typeChoices = null; S.typeNote = ""; S.typeSource = "label"; }
         updateSnStatus();
         if (source === "barcode") {
-          $("camHint").textContent = `Barcode read: ${text}${typeCode ? `, type ${typeCode}` : ""}.${note}`;
+          $("camHint").textContent = `Barcode read: ${text}${typeCode ? `, type ${typeShown}` : ""}.${note}`;
           if (S.mode!=="auto" || instant()) $("scanForm").requestSubmit(); else $("submitBtn").focus();
         } else {
           $("camHint").textContent = source === "unsure"
-            ? `Read from the printed label: ${text}${typeCode ? `, type ${typeCode}` : ""}. Some characters were hard to read: check every character against the label and correct it if needed, then press the button.${note}`
-            : `Read from the printed label: ${text}${typeCode ? `, type ${typeCode}` : ""}. Check it against the label, then press the button.${note}`;
+            ? `Read from the printed label: ${text}${typeCode ? `, type ${typeShown}` : ""}. Some characters were hard to read: check every character against the label and correct it if needed, then press the button.${note}`
+            : `Read from the printed label: ${text}${typeCode ? `, type ${typeShown}` : ""}. Check it against the label, then press the button.${note}`;
           if (source === "unsure") { $("sn").focus(); $("sn").select(); } else $("submitBtn").focus();
         }
       } else {
