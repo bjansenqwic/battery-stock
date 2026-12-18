@@ -14,6 +14,26 @@
 <script src="defaults.js"></script>
 <script src="msal-browser.min.js"></script>
 <script src="excel-store.js?v=20261218b"></script>
+<script>
+/* Keep the installed app and open tabs on the newest version: the browser may keep index.html for up to 10 minutes,
+   or longer in an installed app. Look for a newer build now and then, and reload when nobody is in the middle of a scan. */
+(() => {
+  const BUILD = "2026-12-18c";
+  const idle = () => { const sn = document.getElementById("sn"); return (!sn || !sn.value.trim()) && ![...document.querySelectorAll(".modal")].some(m => !m.hidden) && !document.querySelector(".drawer:not([hidden])"); };
+  async function check() {
+    try {
+      const t = await (await fetch(location.href.split("#")[0], { cache: "reload" })).text(), m = t.match(/const BUILD = "([^"]+)"/);
+      if (!m || m[1] === BUILD) return;
+      try { if (sessionStorage.getItem("bs.upd") === m[1]) return; } catch {}   /* reloaded once for this build already */
+      if (!idle()) { setTimeout(check, 60000); return; }
+      try { sessionStorage.setItem("bs.upd", m[1]); } catch {}
+      location.reload();
+    } catch {}
+  }
+  setTimeout(check, 4000); setInterval(check, 30 * 60000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+})();
+</script>
 </head>
 <body>
 <title>Battery Stock</title>
